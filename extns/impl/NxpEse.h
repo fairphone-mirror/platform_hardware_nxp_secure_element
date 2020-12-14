@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- *  Copyright (C) 2018 NXP Semiconductors
+ *  Copyright (C) 2018-2019 NXP Semiconductors // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -24,6 +24,7 @@
 #include <vendor/nxp/nxpese/1.0/INxpEse.h>
 #include "hal_nxpese.h"
 #include "utils/Log.h"
+#include <android/hardware/secure_element/1.0/ISecureElementHalCallback.h> // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
 
 namespace vendor {
 namespace nxp {
@@ -42,10 +43,19 @@ using ::android::hardware::Return;
 using ::android::hardware::Void;
 using ::android::sp;
 
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+using ::android::hardware::secure_element::V1_0::ISecureElementHalCallback;
+
 struct NxpEse : public INxpEse {
   Return<void> ioctl(uint64_t ioctlType, const hidl_vec<uint8_t>& inOutData,
                      ioctl_cb _hidl_cb) override;
+
+  private:
+    Return<void> ioctlHandler(uint64_t ioctlType, ese_nxp_IoctlInOutData_t inpOutData);
 };
+
+void SpiJcopOsuStateCallBack();
+/* MODIFIED-END by zhangjie,BUG-10277814*/
 
 }  // namespace implementation
 }  // namespace V1_0

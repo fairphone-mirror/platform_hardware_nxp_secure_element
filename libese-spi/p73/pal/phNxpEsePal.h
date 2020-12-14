@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- *  Copyright 2018 NXP
+ *  Copyright 2018-2019 NXP // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -34,7 +34,15 @@
  * \brief Value indicates to reset device
  */
 #define PH_PALESE_RESETDEVICE (0x00008001)
-
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+/*!
+ * \brief SPI Request NFCC to enable p61 power, only in param
+ *         Only for SPI
+ *         level 1 = Enable power
+ *         level 0 = Disable power
+ */
+#define P61_SET_SPM_PWR _IOW(P61_MAGIC, 0x04, long)
+/* MODIFIED-END by zhangjie,BUG-10277814*/
 /*!
  * \ingroup eSe_PAL
  *
@@ -55,7 +63,7 @@ typedef enum {
   phPalEse_e_DisablePwrCntrl
 #ifdef NXP_ESE_JCOP_DWNLD_PROTECTION
   ,
-  phPalEse_e_SetJcopDwnldState, /*!< Set Jcop Download state */
+  phPalEse_e_SetEseUpdateStatus, /*Send ESE update status from SPI HAL to NFC HAL*/
 #endif
 } phPalEse_ControlCode_t; /*!< Control code for IOCTL call */
 

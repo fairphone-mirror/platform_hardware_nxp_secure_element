@@ -1,6 +1,6 @@
 /*******************************************************************************
  *
- *  Copyright 2018 NXP
+ *  Copyright 2018-2020 NXP // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -381,8 +381,7 @@ LSCSTATUS LSC_StoreData(Lsc_ImageInfo_t* Os_info, LSCSTATUS status,
 LSCSTATUS LSC_loadapplet(Lsc_ImageInfo_t* Os_info, LSCSTATUS status,
                          Lsc_TranscieveInfo_t* pTranscv_Info) {
   static const char fn[] = "LSC_loadapplet";
-  bool reachEOFCheck = false;
-
+  LSCSTATUS tag40_found = LSCSTATUS_FAILED; // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
   ALOGD_IF(ese_debug_enabled, "%s: enter", fn);
   if (Os_info == NULL || pTranscv_Info == NULL) {
     ALOGE("%s: Invalid parameter", fn);
@@ -442,11 +441,8 @@ LSCSTATUS LSC_loadapplet(Lsc_ImageInfo_t* Os_info, LSCSTATUS status,
     if (status != LSCSTATUS_SUCCESS) {
       goto exit;
     }
-    /*Reset the flag in case further commands exists*/
-    reachEOFCheck = false;
 
     int32_t wLen = 0;
-    LSCSTATUS tag40_found = LSCSTATUS_SUCCESS;
     if (temp_buf[offset] == TAG_LSC_CMD_ID) {
       /* start sending the packet to Lsc */
       offset = offset + 1;
@@ -544,11 +540,6 @@ exit:
   if (Os_info->bytes_wrote == 0xAA) {
     fclose(Os_info->fResp);
   }
-  /*Script ends with SW 6320 and reached END OF FILE*/
-  if (reachEOFCheck == true) {
-    status = LSCSTATUS_SUCCESS;
-    LSC_UpdateExeStatus(LS_SUCCESS_STATUS);
-  }
   ALOGD_IF(ese_debug_enabled, "%s: exit; status= 0x%X", fn, status);
   return status;
 }
@@ -570,7 +561,7 @@ LSCSTATUS LSC_Check_KeyIdentifier(Lsc_ImageInfo_t* Os_info, LSCSTATUS status,
   status = LSCSTATUS_FAILED;
   uint8_t read_buf[1024] = {0};
   uint16_t offset = 0, len_byte = 0;
-  int32_t wLen;
+  int32_t wLen = 0; // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
   uint8_t certf_found = LSCSTATUS_FAILED;
 
   ALOGD_IF(ese_debug_enabled, "%s: enter", fn);
@@ -2125,58 +2116,4 @@ LSCSTATUS LSC_UpdateLsHash(uint8_t* hash, long hashLen, uint8_t slotId) {
   phNxpEse_free(cmdApdu.p_data);
   phNxpEse_free(rspApdu.p_data);
   return lsStatus;
-}
-
-/*******************************************************************************
-**
-** Function:        LSC_ReadLscInfo
-**
-** Description:     Read the state of LS applet
-**
-** Returns:         SUCCESS/FAILURE
-**
-*******************************************************************************/
-LSCSTATUS LSC_ReadLscInfo(uint8_t* state, uint16_t* version) {
-  static const char fn[] = "LSC_ReadLscInfo";
-  phNxpEse_data cmdApdu;
-  phNxpEse_data rspApdu;
-  LSCSTATUS status = LSCSTATUS_FAILED;
-  ALOGD_IF(ese_debug_enabled, "%s: Enter ", __func__);
-
-  phNxpEse_memset(&cmdApdu, 0x00, sizeof(phNxpEse_data));
-  phNxpEse_memset(&rspApdu, 0x00, sizeof(phNxpEse_data));
-
-  /*p_data will have channel_id (1 byte) + SelectLsc APDU*/
-  cmdApdu.len = (int32_t)(sizeof(SelectLsc) + 1);
-  cmdApdu.p_data = (uint8_t*)phNxpEse_memalloc(cmdApdu.len * sizeof(uint8_t));
-  cmdApdu.p_data[0] = 0x00;  // fchannel 0
-
-  memcpy(&(cmdApdu.p_data[1]), SelectLsc, sizeof(SelectLsc));
-
-  ALOGD_IF(ese_debug_enabled, "%s: Selecting Loader service applet", fn);
-
-  ESESTATUS eseStat = phNxpEse_Transceive(&cmdApdu, &rspApdu);
-
-  if (eseStat != ESESTATUS_SUCCESS && (rspApdu.len == 0x00)) {
-    status = LSCSTATUS_FAILED;
-    ALOGE("%s: SE transceive failed status = 0x%X", fn, status);
-  } else if (((rspApdu.p_data[rspApdu.len - 2] == 0x90) &&
-              (rspApdu.p_data[rspApdu.len - 1] == 0x00))) {
-    status = Process_SelectRsp(rspApdu.p_data, (rspApdu.len - 2));
-    if (status != LSCSTATUS_SUCCESS) {
-      ALOGE("%s: Select Lsc Rsp doesnt have a valid key; status = 0x%X", fn,
-            status);
-    } else {
-      *state = rspApdu.p_data[18];
-      *version = (rspApdu.p_data[22] << 8) | rspApdu.p_data[23];
-    }
-  } else if (rspApdu.p_data[rspApdu.len - 2] != 0x90) {
-    ALOGE("%s: Selecting Loader service applet failed", fn);
-    status = LSCSTATUS_FAILED;
-  }
-
-  ALOGD_IF(ese_debug_enabled, "%s: Exit ", __func__);
-  phNxpEse_free(cmdApdu.p_data);
-  phNxpEse_free(rspApdu.p_data);
-  return status;
 }

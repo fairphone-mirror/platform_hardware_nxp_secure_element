@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- *  Copyright (C) 2018 NXP Semiconductors
+ *  Copyright (C) 2018-2019 NXP Semiconductors // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -15,8 +15,15 @@
  *  limitations under the License.
  *
  ******************************************************************************/
+
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+#define LOG_TAG "vendor.nxp.nxpese@1.0-impl"
 #include "NxpEse.h"
+#include "LsClient.h"
 #include "phNxpEse_Api.h"
+#include <log/log.h>
+#include "SpiEseUpdater.h"
+/* MODIFIED-END by zhangjie,BUG-10277814*/
 
 namespace vendor {
 namespace nxp {
@@ -25,17 +32,37 @@ namespace V1_0 {
 namespace implementation {
 using ::android::hardware::hidl_vec;
 // Methods from ::vendor::nxp::nxpese::V1_0::INxpEse follow.
+
 Return<void> NxpEse::ioctl(uint64_t ioctlType,
                            const hidl_vec<uint8_t>& inOutData,
                            ioctl_cb _hidl_cb) {
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  ALOGD("NxpEse::ioctl(): enter");
   ese_nxp_IoctlInOutData_t inpOutData;
+  memset(&inpOutData, 0, sizeof(inpOutData));
   ese_nxp_IoctlInOutData_t* pInOutData =
       (ese_nxp_IoctlInOutData_t*)&inOutData[0];
 
   /*data from proxy->stub is copied to local data which can be updated by
    * underlying HAL implementation since its an inout argument*/
-  memcpy(&inpOutData, pInOutData, sizeof(ese_nxp_IoctlInOutData_t));
+  if(ioctlType == HAL_ESE_IOCTL_NFC_JCOP_DWNLD) {
+    memcpy(&inpOutData, pInOutData, sizeof(ese_nxp_IoctlInOutData_t));
+  } else {
+    inpOutData.inp.data.nxpCmd.cmd_len = inOutData.size();
+    memcpy(&inpOutData.inp.data.nxpCmd.p_cmd, pInOutData,
+           inpOutData.inp.data.nxpCmd.cmd_len);
+  }
   ESESTATUS status = phNxpEse_spiIoctl(ioctlType, &inpOutData);
+  if(HAL_ESE_IOCTL_NFC_JCOP_DWNLD == ioctlType) {
+      ALOGD("NxpEse::ioctl == HAL_ESE_IOCTL_NFC_JCOP_DWNLD");
+      if(pInOutData->inp.data.nxpCmd.p_cmd[0] == ESE_JCOP_UPDATE_COMPLETED
+          || pInOutData->inp.data.nxpCmd.p_cmd[0] == ESE_LS_UPDATE_COMPLETED) {
+        ALOGD("NxpEse::ioctl state == ESE_UPDATE_COMPLETED");
+        SpiEseUpdater::setDwpEseClientState(ESE_UPDATE_COMPLETED);
+        spiEseUpdater.reInitSeService();
+      }
+  }
+  /* MODIFIED-END by zhangjie,BUG-10277814*/
 
   /*copy data and additional fields indicating status of ioctl operation
    * and context of the caller. Then invoke the corresponding proxy callback*/
@@ -45,7 +72,11 @@ Return<void> NxpEse::ioctl(uint64_t ioctlType,
   hidl_vec<uint8_t> outputData;
   outputData.setToExternal((uint8_t*)&inpOutData.out,
                            sizeof(ese_nxp_ExtnOutputData_t));
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  ALOGD("GET ESE update state = %d",inpOutData.out.data.status);
   _hidl_cb(outputData);
+  ALOGD("NxpEse::ioctl(): exit");
+  /* MODIFIED-END by zhangjie,BUG-10277814*/
   return Void();
 }
 

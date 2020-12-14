@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- *  Copyright 2018 NXP
+ *  Copyright 2018-2020 NXP // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -16,19 +16,27 @@
  *
  ******************************************************************************/
 #define LOG_TAG "NxpEseHal"
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+#define MAX_INIT_RETRY_CNT 2
 #include <log/log.h>
 
 #include "LsClient.h"
 #include "SecureElement.h"
 #include "phNxpEse_Api.h"
+#include "NxpEse.h"
+#include "SpiEseUpdater.h"
 
 extern bool ese_debug_enabled;
+extern uint8_t gMfcAppSessionCount;
+/* MODIFIED-END by zhangjie,BUG-10277814*/
 
 namespace android {
 namespace hardware {
 namespace secure_element {
 namespace V1_1 {
 namespace implementation {
+
+using vendor::nxp::nxpese::V1_0::implementation::NxpEse; // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
 
 sp<V1_0::ISecureElementHalCallback> SecureElement::mCallbackV1_0 = nullptr;
 sp<V1_1::ISecureElementHalCallback> SecureElement::mCallbackV1_1 = nullptr;
@@ -38,7 +46,10 @@ static void onLSCompleted(bool result, std::string reason, void* arg) {
 }
 
 SecureElement::SecureElement()
-    : mOpenedchannelCount(0), mOpenedChannels{false, false, false, false} {}
+    /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+    : mOpenedchannelCount(0),
+      mOpenedChannels{false, false, false, false} {}
+      /* MODIFIED-END by zhangjie,BUG-10277814*/
 
 Return<void> SecureElement::init(
     const sp<V1_0::ISecureElementHalCallback>& clientCallback) {
@@ -53,12 +64,34 @@ Return<void> SecureElement::init(
       ALOGE("%s: Failed to register death notification", __func__);
     }
   }
+
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  if ((SpiEseUpdater::msDwpEseUpdate != ESE_UPDATE_COMPLETED) || (SpiEseUpdater::msEseUpdate != ESE_UPDATE_COMPLETED)) {
+    ALOGE("%s: EseClientUpdate is going on SPI disabled", __func__);
+    clientCallback->onStateChange(false);
+    return Void();
+  }
+
   if (isSeInitialized()) {
     clientCallback->onStateChange(true);
     return Void();
   }
 
-  status = seHalInit();
+  int initRetryCount = 0;
+
+  do {
+    status = seHalInit();
+    if (status != ESESTATUS_SUCCESS) {
+      initRetryCount ++;
+      if (phNxpEse_close() != ESESTATUS_SUCCESS)
+        ALOGE("%s: phNxpEse_close failed!!!", __func__);
+      usleep(2* 1000 * 1000);
+    }else {
+      break;
+    }
+  } while( initRetryCount < MAX_INIT_RETRY_CNT);
+  /* MODIFIED-END by zhangjie,BUG-10277814*/
+
   if (status != ESESTATUS_SUCCESS) {
     clientCallback->onStateChange(false);
     return Void();
@@ -94,12 +127,34 @@ Return<void> SecureElement::init_1_1(
       ALOGE("%s: Failed to register death notification", __func__);
     }
   }
+
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  if ((SpiEseUpdater::msDwpEseUpdate != ESE_UPDATE_COMPLETED) || (SpiEseUpdater::msEseUpdate != ESE_UPDATE_COMPLETED)) {
+    ALOGE("%s: EseClientUpdate is going on SPI disabled", __func__);
+    clientCallback->onStateChange_1_1(false, "EseClient Update going on");
+    return Void();
+  }
+
   if (isSeInitialized()) {
     clientCallback->onStateChange_1_1(true, "NXP SE HAL init ok");
     return Void();
   }
 
-  status = seHalInit();
+  int initRetryCount = 0;
+
+  do {
+    status = seHalInit();
+    if (status != ESESTATUS_SUCCESS) {
+      initRetryCount ++;
+      if (phNxpEse_close() != ESESTATUS_SUCCESS)
+        ALOGE("%s: phNxpEse_close failed!!!", __func__);
+      usleep(2* 1000 * 1000);
+    }else {
+      break;
+    }
+  } while( initRetryCount < MAX_INIT_RETRY_CNT);
+  /* MODIFIED-END by zhangjie,BUG-10277814*/
+
   if (status != ESESTATUS_SUCCESS) {
     clientCallback->onStateChange_1_1(false, "NXP SE HAL init failed");
     return Void();
@@ -133,6 +188,7 @@ Return<bool> SecureElement::isCardPresent() { return true; }
 
 Return<void> SecureElement::transmit(const hidl_vec<uint8_t>& data,
                                      transmit_cb _hidl_cb) {
+  AutoMutex guard(seHalLock); // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
   ESESTATUS status = ESESTATUS_FAILED;
   phNxpEse_data cmdApdu;
   phNxpEse_data rspApdu;
@@ -147,11 +203,18 @@ Return<void> SecureElement::transmit(const hidl_vec<uint8_t>& data,
   }
 
   hidl_vec<uint8_t> result;
-  if (status != ESESTATUS_SUCCESS) {
-    ALOGE("%s: transmit failed!!!", __func__);
-  } else {
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  if (status == ESESTATUS_WRITE_FAILED) {
+    ALOGE("%s: transmit failed, nfc in use!!!", __func__);
+    result.resize(2);
+    result[0] = 0x65;
+    result[1] = ESESTATUS_WRITE_FAILED;
+  } else if (status == ESESTATUS_SUCCESS) {
     result.resize(rspApdu.len);
     memcpy(&result[0], rspApdu.p_data, rspApdu.len);
+  } else {
+    ALOGE("%s: transmit failed!!!", __func__);
+    /* MODIFIED-END by zhangjie,BUG-10277814*/
   }
   _hidl_cb(result);
   phNxpEse_free(cmdApdu.p_data);
@@ -162,6 +225,7 @@ Return<void> SecureElement::transmit(const hidl_vec<uint8_t>& data,
 Return<void> SecureElement::openLogicalChannel(const hidl_vec<uint8_t>& aid,
                                                uint8_t p2,
                                                openLogicalChannel_cb _hidl_cb) {
+  AutoMutex guard(seHalLock); // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
   hidl_vec<uint8_t> manageChannelCommand = {0x00, 0x70, 0x00, 0x00, 0x01};
 
   LogicalChannelResponse resApduBuff;
@@ -266,8 +330,7 @@ Return<void> SecureElement::openLogicalChannel(const hidl_vec<uint8_t>& aid,
       sestatus = SecureElementStatus::SUCCESS;
     }
     /*AID provided doesn't match any applet on the secure element*/
-    else if ((sw1 == 0x6A && sw2 == 0x82) ||
-             (sw1 == 0x69 && (sw2 == 0x99 || sw2 == 0x85))) {
+    else if ((sw1 == 0x6A && sw2 == 0x82) || (sw1 == 0x69 && (sw2 == 0x99 || sw2 == 0x85))) { // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
       sestatus = SecureElementStatus::NO_SUCH_ELEMENT_ERROR;
     }
     /*Operation provided by the P2 parameter is not permitted by the applet.*/
@@ -278,9 +341,11 @@ Return<void> SecureElement::openLogicalChannel(const hidl_vec<uint8_t>& aid,
 
   if (sestatus != SecureElementStatus::SUCCESS) {
     SecureElementStatus closeChannelStatus =
-        closeChannel(resApduBuff.channelNumber);
+        /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+        internalCloseChannel(resApduBuff.channelNumber);
     if (closeChannelStatus != SecureElementStatus::SUCCESS) {
-      ALOGE("%s: closeChannel Failed", __func__);
+      ALOGE("%s: internalCloseChannel Failed", __func__);
+      /* MODIFIED-END by zhangjie,BUG-10277814*/
     } else {
       resApduBuff.channelNumber = 0xff;
     }
@@ -295,6 +360,7 @@ Return<void> SecureElement::openLogicalChannel(const hidl_vec<uint8_t>& aid,
 Return<void> SecureElement::openBasicChannel(const hidl_vec<uint8_t>& aid,
                                              uint8_t p2,
                                              openBasicChannel_cb _hidl_cb) {
+  AutoMutex guard(seHalLock); // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
   hidl_vec<uint8_t> result;
 
   if (!isSeInitialized()) {
@@ -359,16 +425,12 @@ Return<void> SecureElement::openBasicChannel(const hidl_vec<uint8_t>& aid,
   }
 
   if (sestatus != SecureElementStatus::SUCCESS) {
-    SecureElementStatus closeStatus = SecureElementStatus::IOERROR;
-    /*If first basic channel open fails, DeInit SE*/
-    if ((mOpenedChannels[DEFAULT_BASIC_CHANNEL] == false) &&
-        (mOpenedchannelCount == 0)) {
-      closeStatus = seHalDeInit();
-    } else {
-      closeStatus = closeChannel(DEFAULT_BASIC_CHANNEL);
-    }
-    if (closeStatus != SecureElementStatus::SUCCESS) {
-      ALOGE("%s: close Failed", __func__);
+    /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+    SecureElementStatus closeChannelStatus =
+        internalCloseChannel(DEFAULT_BASIC_CHANNEL);
+    if (closeChannelStatus != SecureElementStatus::SUCCESS) {
+      ALOGE("%s: internalCloseChannel Failed", __func__);
+      /* MODIFIED-END by zhangjie,BUG-10277814*/
     }
   }
   _hidl_cb(result, sestatus);
@@ -378,18 +440,25 @@ Return<void> SecureElement::openBasicChannel(const hidl_vec<uint8_t>& aid,
 }
 
 Return<SecureElementStatus> SecureElement::closeChannel(uint8_t channelNumber) {
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  AutoMutex guard(seHalLock);
+   return internalCloseChannel(channelNumber);
+}
+
+Return<SecureElementStatus> SecureElement::internalCloseChannel(uint8_t channelNumber) {
   ESESTATUS status = ESESTATUS_FAILED;
-  SecureElementStatus sestatus = SecureElementStatus::FAILED;
+  SecureElementStatus sestatus = SecureElementStatus::SUCCESS;
 
   phNxpEse_data cmdApdu;
   phNxpEse_data rspApdu;
 
-  if ((channelNumber < DEFAULT_BASIC_CHANNEL) ||
-      (channelNumber >= MAX_LOGICAL_CHANNELS) ||
-      (mOpenedChannels[channelNumber] == false)) {
+  if (((int8_t)channelNumber < DEFAULT_BASIC_CHANNEL) ||
+      (channelNumber >= MAX_LOGICAL_CHANNELS)) {
     ALOGE("%s: invalid channel!!!", __func__);
-    sestatus = SecureElementStatus::FAILED;
-  } else if (channelNumber > DEFAULT_BASIC_CHANNEL) {
+    return SecureElementStatus::FAILED;
+  }
+  if (channelNumber > DEFAULT_BASIC_CHANNEL) {
+  /* MODIFIED-END by zhangjie,BUG-10277814*/
     phNxpEse_memset(&cmdApdu, 0x00, sizeof(phNxpEse_data));
     phNxpEse_memset(&rspApdu, 0x00, sizeof(phNxpEse_data));
     cmdApdu.p_data = (uint8_t*)phNxpEse_memalloc(5 * sizeof(uint8_t));
@@ -417,7 +486,14 @@ Return<SecureElementStatus> SecureElement::closeChannel(uint8_t channelNumber) {
     phNxpEse_free(rspApdu.p_data);
   }
 
-  if (mOpenedChannels[channelNumber] != false) mOpenedchannelCount--;
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  if (sestatus != SecureElementStatus::SUCCESS) {
+    ALOGE("%s: failed to close a logical channel", __func__);
+  }
+
+  if(mOpenedChannels[channelNumber] != false)
+    mOpenedchannelCount--;
+    /* MODIFIED-END by zhangjie,BUG-10277814*/
   mOpenedChannels[channelNumber] = false;
   /*If there are no channels remaining close secureElement*/
   if (mOpenedchannelCount == 0) {
@@ -430,6 +506,7 @@ Return<SecureElementStatus> SecureElement::closeChannel(uint8_t channelNumber) {
 
 void SecureElement::serviceDied(uint64_t /*cookie*/, const wp<IBase>& /*who*/) {
   ALOGE("%s: SecureElement serviceDied!!!", __func__);
+  gMfcAppSessionCount = 0; // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
   SecureElementStatus sestatus = seHalDeInit();
   if (sestatus != SecureElementStatus::SUCCESS) {
     ALOGE("%s: seHalDeInit Faliled!!!", __func__);
@@ -467,21 +544,19 @@ ESESTATUS SecureElement::seHalInit() {
 Return<SecureElementStatus> SecureElement::seHalDeInit() {
   ESESTATUS status = ESESTATUS_SUCCESS;
   SecureElementStatus sestatus = SecureElementStatus::FAILED;
-  status = phNxpEse_deInit();
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  phNxpEse_deInit();
+  status = phNxpEse_close();
   if (status != ESESTATUS_SUCCESS) {
     sestatus = SecureElementStatus::FAILED;
   } else {
-    status = phNxpEse_close();
-    if (status != ESESTATUS_SUCCESS) {
-      sestatus = SecureElementStatus::FAILED;
-    } else {
-      sestatus = SecureElementStatus::SUCCESS;
+    sestatus = SecureElementStatus::SUCCESS;
 
-      for (uint8_t xx = 0; xx < MAX_LOGICAL_CHANNELS; xx++) {
-        mOpenedChannels[xx] = false;
-      }
-      mOpenedchannelCount = 0;
+    for (uint8_t xx = 0; xx < MAX_LOGICAL_CHANNELS; xx++) {
+      mOpenedChannels[xx] = false;
     }
+    mOpenedchannelCount = 0;
+    /* MODIFIED-END by zhangjie,BUG-10277814*/
   }
   return sestatus;
 }
@@ -495,8 +570,18 @@ void SecureElement::onStateChange(bool result, std::string reason) {
   }
 }
 
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+void SecureElement::reInitSeService(const sp<ISecureElement> &seContxt) {
+  if (mCallbackV1_1 != nullptr) {
+    seContxt->init_1_1(mCallbackV1_1);
+  } else if (mCallbackV1_0 != nullptr) {
+    seContxt->init(mCallbackV1_0);
+  }
+}
+
 }  // namespace implementation
-}  // namespace V1_1
+}  // namespace V1_0
+/* MODIFIED-END by zhangjie,BUG-10277814*/
 }  // namespace secure_element
 }  // namespace hardware
 }  // namespace android

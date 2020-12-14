@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- *  Copyright 2018 NXP
+ *  Copyright 2018-2020 NXP // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -31,28 +31,47 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+#include "NfcAdaptation.h"
+#include "StateMachine.h"
+#include "StateMachineInfo.h"
+#include "hal_nxpese.h"
+#include "phNxpEse_Api.h"
 #include <ese_config.h>
 #include <hardware/nfc.h>
 #include <phEseStatus.h>
 #include <phNxpEsePal.h>
 #include <phNxpEsePal_spi.h>
 #include <string.h>
-#include "NfcAdaptation.h"
-#include "hal_nxpese.h"
-#include "phNxpEse_Api.h"
+#include "SpiEseUpdater.h"
 
 #define MAX_RETRY_CNT 10
 #define HAL_NFC_SPI_DWP_SYNC 21
 #define RF_ON 1
+#define SHA1_LEN 20
+#define FIRST_MFC_APP_OPEN_NUM 1
+#define LAST_MFC_APP_CLOSE_NUM 0
 
 extern int omapi_status;
 extern bool ese_debug_enabled;
+extern SyncEvent gSpiTxLock;
+extern SyncEvent gSpiOpenLock;
 
-static int rf_status;
-unsigned long int configNum1, configNum2;
-// Default max retry count for SPI CLT write blocked in secs
-static const uint8_t DEFAULT_MAX_SPI_WRITE_RETRY_COUNT_RF_ON = 10;
+static bool gIsRfStateOn; /*RF ON-True, RF-Off-False updated after debounce timer expiry*/
+unsigned long configNum1, configNum2, gFelicaAppTimeout;
+unsigned long gRfOffDebounceTimeout;
+
 static const uint8_t MAX_SPI_WRITE_RETRY_COUNT_HW_ERR = 3;
+static IntervalTimer sTimerInstance;
+
+uint8_t gMfcAppSessionCount = 0;
+static std::vector<uint8_t> gOmapiAppSignature1(20, 0xFF);
+static std::vector<uint8_t> gOmapiAppSignature2(20, 0xFF);
+static std::vector<uint8_t> gOmapiAppSignature3(20, 0xFF);
+static std::vector<uint8_t> gOmapiAppSignature4(20, 0xFF);
+static std::vector<uint8_t> gOmapiAppSignature5(20, 0xFF);
+/* MODIFIED-END by zhangjie,BUG-10277814*/
+
 /*******************************************************************************
 **
 ** Function         phPalEse_spi_close
@@ -65,46 +84,117 @@ static const uint8_t MAX_SPI_WRITE_RETRY_COUNT_HW_ERR = 3;
 **
 *******************************************************************************/
 void phPalEse_spi_close(void* pDevHandle) {
-  ese_nxp_IoctlInOutData_t inpOutData;
-  static uint8_t cmd_omapi_concurrent[] = {0x2F, 0x01, 0x01, 0x00};
-  int retval;
-  ALOGD_IF(ese_debug_enabled, "halimpl close enter.");
-
-  NfcAdaptation& pNfcAdapt = NfcAdaptation::GetInstance();
-  pNfcAdapt.Initialize();
-  // nxpesehal_ctrl.p_ese_stack_cback = p_cback;
-  // nxpesehal_ctrl.p_ese_stack_data_cback = p_data_cback;
-  memset(&inpOutData, 0x00, sizeof(ese_nxp_IoctlInOutData_t));
-  inpOutData.inp.data.nxpCmd.cmd_len = sizeof(cmd_omapi_concurrent);
-  inpOutData.inp.data_source = 1;
-  memcpy(inpOutData.inp.data.nxpCmd.p_cmd, cmd_omapi_concurrent,
-         sizeof(cmd_omapi_concurrent));
-  retval = pNfcAdapt.HalIoctl(HAL_NFC_SPI_DWP_SYNC, &inpOutData);
-  ALOGD_IF(ese_debug_enabled, "_spi_close() status %x", retval);
-
   if (NULL != pDevHandle) {
     close((intptr_t)pDevHandle);
   }
   ALOGD_IF(ese_debug_enabled, "halimpl close exit.");
   return;
 }
+
 ESESTATUS phNxpEse_spiIoctl(uint64_t ioctlType, void* p_data) {
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  ESESTATUS status = ESESTATUS_SUCCESS;
+  ese_nxp_IoctlInOutData_t *inpOutData = NULL;
   if (!p_data) {
     ALOGD_IF(ese_debug_enabled, "%s:p_data is null ioctltyp: %ld", __FUNCTION__,
              (long)ioctlType);
     return ESESTATUS_FAILED;
   }
-  ese_nxp_IoctlInOutData_t* inpOutData = (ese_nxp_IoctlInOutData_t*)p_data;
-  rf_status = inpOutData->inp.data.nxpCmd.p_cmd[0];
-  if (rf_status == 1) {
-    ALOGD_IF(ese_debug_enabled,
-             "******************RF IS ON*************************************");
-  } else {
+  inpOutData = (ese_nxp_IoctlInOutData_t *)p_data;
+  ALOGD_IF(ese_debug_enabled, "phNxpEse_spiIoctl(): ioctlType: %ld",
+           (long)ioctlType);
+  switch (ioctlType) {
+  case HAL_ESE_IOCTL_HCI_INIT_STATUS_UPDATE: {
+    int hciInitReq = inpOutData->inp.data.nxpCmd.p_cmd[0];
+    if (hciInitReq == 1) {
+      StateMachine::GetInstance().ProcessExtEvent(EVT_HCI_INIT_START);
+    } else {
+      StateMachine::GetInstance().ProcessExtEvent(EVT_HCI_INIT_COMPLETE);
+    }
+  } break;
+  case HAL_ESE_IOCTL_RF_STATUS_UPDATE: {
+    int isRfNtfForOn = inpOutData->inp.data.nxpCmd.p_cmd[0];
+    if (isRfNtfForOn == 1) {
+      ALOGD_IF(
+          ese_debug_enabled,
+          "*******************RF IS ON*************************************");
+      phPalEse_spi_stop_debounce_timer();
+      gIsRfStateOn = true;
+      if (gMfcAppSessionCount) {
+        StateMachine::GetInstance().ProcessExtEvent(EVT_RF_ON_FELICA_APP);
+      } else {
+        StateMachine::GetInstance().ProcessExtEvent(EVT_RF_ON);
+      }
+    } else {
+      ALOGD_IF(
+          ese_debug_enabled,
+          "*******************RF IS OFF************************************");
+      phPalEse_spi_start_debounce_timer(gRfOffDebounceTimeout);
+    }
+  } break;
+  case HAL_ESE_IOCTL_RF_ACTION_NTF: {
     ALOGD_IF(
         ese_debug_enabled,
-        "******************RF IS OFF*************************************");
+        "*******************RF ACT NTF*************************************");
+    /* Parsing NFCEE Action Notification to detect type of routing either SCBR
+     * or Technology F for ESE to resume SPI session for ESE-UICC concurrency */
+    if (inpOutData->inp.data.nxpCmd.p_cmd[0] == 0xC0) {
+      StateMachine::GetInstance().ProcessExtEvent(EVT_RF_ACT_NTF_ESE);
+      {
+        SyncEventGuard guard(gSpiTxLock);
+        ALOGD_IF(ese_debug_enabled, "%s: Notifying SPI_TX Wait if waiting...",
+                 __FUNCTION__);
+        gSpiTxLock.notifyOne();
+      }
+    }
+  } break;
+  case HAL_ESE_IOCTL_OMAPI_RELEASE_ESE_SESSION: {
+    std::vector<uint8_t> signature(inpOutData->inp.data.nxpCmd.p_cmd,
+                                   inpOutData->inp.data.nxpCmd.p_cmd +
+                                       inpOutData->inp.data.nxpCmd.cmd_len);
+    if (!phPalEse_spi_match_app_signatures(signature)) {
+      ALOGD_IF(ese_debug_enabled, "****RELEASE SESSION:SIGNATURE MATCHED****");
+      if (gMfcAppSessionCount) {
+        gMfcAppSessionCount--;
+        if (gMfcAppSessionCount == LAST_MFC_APP_CLOSE_NUM)
+          StateMachine::GetInstance().ProcessExtEvent(EVT_SPI_SESSION_CLOSE);
+      }
+    } else {
+      ALOGD_IF(ese_debug_enabled, "**RELEASE SESSION:SIGNATURE NOT MATCHED**");
+    }
+  } break;
+  case HAL_ESE_IOCTL_OMAPI_TRY_GET_ESE_SESSION: {
+    std::vector<uint8_t> signature(inpOutData->inp.data.nxpCmd.p_cmd,
+                                   inpOutData->inp.data.nxpCmd.p_cmd +
+                                       inpOutData->inp.data.nxpCmd.cmd_len);
+    if (!phPalEse_spi_match_app_signatures(signature)) {
+      ALOGD_IF(ese_debug_enabled, "******GET SESSION:SIGNATURE MATCHED******");
+      if (gIsRfStateOn) {
+        ALOGD_IF(ese_debug_enabled, "**GET SESSION:SIGNATURE MATCHED RF ON**");
+        status = ESESTATUS_NOT_ALLOWED;
+      } else {
+        gMfcAppSessionCount++;
+        if (gMfcAppSessionCount == FIRST_MFC_APP_OPEN_NUM)
+          StateMachine::GetInstance().ProcessExtEvent(EVT_SPI_SESSION_OPEN);
+      }
+    } else {
+      ALOGD_IF(ese_debug_enabled, "****GET SESSION:SIGNATURE NOT MATCHED****");
+    }
+  } break;
+    case HAL_ESE_IOCTL_NFC_JCOP_DWNLD:
+    {
+      int update_state = inpOutData->inp.data.nxpCmd.p_cmd[0];
+      if (update_state == 1)
+        ALOGD_IF(ese_debug_enabled, "******************JCOP Download started*************************************");
+      else
+        ALOGD_IF(ese_debug_enabled, "******************JCOP Download stopped*************************************");
+    }
+    break;
+  default:
+    break;
   }
-  return ESESTATUS_SUCCESS;
+  return status;
+  /* MODIFIED-END by zhangjie,BUG-10277814*/
 }
 
 /*******************************************************************************
@@ -124,8 +214,7 @@ ESESTATUS phNxpEse_spiIoctl(uint64_t ioctlType, void* p_data) {
 *******************************************************************************/
 ESESTATUS phPalEse_spi_open_and_configure(pphPalEse_Config_t pConfig) {
   int nHandle;
-  int retryCnt = 0, nfc_access_retryCnt = 0;
-  int retval;
+  int retryCnt = 0; // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
   ese_nxp_IoctlInOutData_t inpOutData;
   NfcAdaptation& pNfcAdapt = NfcAdaptation::GetInstance();
   pNfcAdapt.Initialize();
@@ -142,6 +231,40 @@ ESESTATUS phPalEse_spi_open_and_configure(pphPalEse_Config_t pConfig) {
     ALOGD_IF(ese_debug_enabled,
              "NXP_SPI_WRITE_TIMEOUT value from config file = %ld", configNum2);
   }
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  if (EseConfig::hasKey(NAME_NXP_OMAPI_APP_TIMEOUT)) {
+    gFelicaAppTimeout = EseConfig::getUnsigned(NAME_NXP_OMAPI_APP_TIMEOUT);
+    ALOGD_IF(ese_debug_enabled,
+             "NXP_OMAPI_APP_TIMEOUT value from config file = %ld",
+             gFelicaAppTimeout);
+  }
+  if (EseConfig::hasKey(NAME_NXP_RF_OFF_DEBOUNCE_TIMEOUT)) {
+    gRfOffDebounceTimeout =
+        EseConfig::getUnsigned(NAME_NXP_RF_OFF_DEBOUNCE_TIMEOUT);
+    if (gRfOffDebounceTimeout == 0) {
+      gRfOffDebounceTimeout = 1;
+    }
+    ALOGD_IF(ese_debug_enabled,
+             "NAME_NXP_RF_OFF_DEBOUNCE_TIMEOUT value from config file = %ld",
+             gRfOffDebounceTimeout);
+  }
+  if (EseConfig::hasKey(NAME_NXP_OMAPI_APP_SIGNATURE_1)) {
+    gOmapiAppSignature1 = EseConfig::getBytes(NAME_NXP_OMAPI_APP_SIGNATURE_1);
+  }
+  if (EseConfig::hasKey(NAME_NXP_OMAPI_APP_SIGNATURE_2)) {
+    gOmapiAppSignature2 = EseConfig::getBytes(NAME_NXP_OMAPI_APP_SIGNATURE_2);
+  }
+  if (EseConfig::hasKey(NAME_NXP_OMAPI_APP_SIGNATURE_3)) {
+    gOmapiAppSignature3 = EseConfig::getBytes(NAME_NXP_OMAPI_APP_SIGNATURE_3);
+  }
+  if (EseConfig::hasKey(NAME_NXP_OMAPI_APP_SIGNATURE_4)) {
+    gOmapiAppSignature4 = EseConfig::getBytes(NAME_NXP_OMAPI_APP_SIGNATURE_4);
+  }
+  if (EseConfig::hasKey(NAME_NXP_OMAPI_APP_SIGNATURE_5)) {
+    gOmapiAppSignature5 = EseConfig::getBytes(NAME_NXP_OMAPI_APP_SIGNATURE_5);
+  }
+  /* MODIFIED-END by zhangjie,BUG-10277814*/
+
   ALOGD_IF(ese_debug_enabled, "halimpl open enter.");
   memset(&inpOutData, 0x00, sizeof(ese_nxp_IoctlInOutData_t));
   inpOutData.inp.data.nxpCmd.cmd_len = sizeof(cmd_omapi_concurrent);
@@ -149,20 +272,8 @@ ESESTATUS phPalEse_spi_open_and_configure(pphPalEse_Config_t pConfig) {
   memcpy(inpOutData.inp.data.nxpCmd.p_cmd, cmd_omapi_concurrent,
          sizeof(cmd_omapi_concurrent));
 
-retry_nfc_access:
-  omapi_status = ESESTATUS_FAILED;
-  retval = pNfcAdapt.HalIoctl(HAL_NFC_SPI_DWP_SYNC, &inpOutData);
-  if (omapi_status != 0) {
-    ALOGD_IF(ese_debug_enabled, "omapi_status return failed.");
-    nfc_access_retryCnt++;
-    phPalEse_sleep(2000000);
-    if (nfc_access_retryCnt < 5) goto retry_nfc_access;
-    return ESESTATUS_FAILED;
-  }
-
+  /* open port */
   ALOGD_IF(ese_debug_enabled, "Opening port=%s\n", pConfig->pDevName);
-/* open port */
-
 retry:
   nHandle = open((char const*)pConfig->pDevName, O_RDWR);
   if (nHandle < 0) {
@@ -181,6 +292,7 @@ retry:
   }
   ALOGD_IF(ese_debug_enabled, "eSE driver opened :: fd = [%d]", nHandle);
   pConfig->pDevHandle = (void*)((intptr_t)nHandle);
+  ALOGD_IF(ese_debug_enabled, "halimpl open exit"); // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
   return ESESTATUS_SUCCESS;
 }
 
@@ -228,6 +340,7 @@ int phPalEse_spi_write(void* pDevHandle, uint8_t* pBuffer,
   int ret = -1;
   int numWrote = 0;
   unsigned long int retryCount = 0;
+
   if (NULL == pDevHandle) {
     return -1;
   }
@@ -239,39 +352,23 @@ int phPalEse_spi_write(void* pDevHandle, uint8_t* pBuffer,
     /* Do Nothing */
   }
 
-  unsigned int maxRetryCount = 0, retryDelay = 0;
   while (numWrote < nNbBytesToWrite) {
     // usleep(5000);
-    if (rf_status != RF_ON) {
-      ret = write((intptr_t)pDevHandle, pBuffer + numWrote,
-                  nNbBytesToWrite - numWrote);
-    } else {
-      ret = -1;
-    }
+    /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+    ret = write((intptr_t)pDevHandle, pBuffer + numWrote,
+                nNbBytesToWrite - numWrote);
     if (ret > 0) {
       numWrote += ret;
     } else if (ret == 0) {
       ALOGE("_spi_write() EOF");
       return -1;
     } else {
-      ALOGE("_spi_write() errno : %x", errno);
-
-      if (rf_status == RF_ON) {
-        maxRetryCount = (configNum2 > 0)
-                            ? configNum2
-                            : DEFAULT_MAX_SPI_WRITE_RETRY_COUNT_RF_ON;
-        retryDelay = 1000 * WRITE_WAKE_UP_DELAY;
-        ALOGD_IF(ese_debug_enabled, "spi_Write failed as RF is ON.");
-      } else {
-        maxRetryCount = MAX_SPI_WRITE_RETRY_COUNT_HW_ERR;
-        retryDelay = WRITE_WAKE_UP_DELAY;
-        ALOGD_IF(ese_debug_enabled, "spi_write failed");
-      }
-
-      if (retryCount < maxRetryCount) {
+      ALOGE("_spi_write() failed errno : %x", errno);
+      if (retryCount < MAX_SPI_WRITE_RETRY_COUNT_HW_ERR) {
         retryCount++;
         /*wait for eSE wake up*/
-        phPalEse_sleep(retryDelay);
+        phPalEse_sleep(WRITE_WAKE_UP_DELAY);
+        /* MODIFIED-END by zhangjie,BUG-10277814*/
         ALOGE("_spi_write() failed. Going to retry, counter:%ld !", retryCount);
         continue;
       }
@@ -302,13 +399,18 @@ ESESTATUS phPalEse_spi_ioctl(phPalEse_ControlCode_t eControlCode,
   ese_nxp_IoctlInOutData_t inpOutData;
   inpOutData.inp.level = level;
   NfcAdaptation& pNfcAdapt = NfcAdaptation::GetInstance();
-  if (NULL == pDevHandle) {
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  if ((NULL == pDevHandle) && (eControlCode != phPalEse_e_SetEseUpdateStatus)) {
     return ESESTATUS_IOCTL_FAILED;
   }
   switch (eControlCode) {
     // Nfc Driver communication part
     case phPalEse_e_ChipRst:
-      ret = pNfcAdapt.HalIoctl(HAL_NFC_SET_SPM_PWR, &inpOutData);
+      ret = pNfcAdapt.resetEse(level);
+      if (ret == ESESTATUS_FEATURE_NOT_SUPPORTED) {
+        ret = (ESESTATUS)ioctl((intptr_t)pDevHandle, P61_SET_SPM_PWR, level);
+      }
+      /* MODIFIED-END by zhangjie,BUG-10277814*/
       break;
 
     case phPalEse_e_SetPowerScheme:
@@ -322,21 +424,124 @@ ESESTATUS phPalEse_spi_ioctl(phPalEse_ControlCode_t eControlCode,
       break;
 
     case phPalEse_e_GetEseAccess:
-      // ret = sendIoctlData(p, HAL_NFC_GET_ESE_ACCESS, &inpOutData);
       ret = ESESTATUS_SUCCESS;
       break;
 #ifdef NXP_ESE_JCOP_DWNLD_PROTECTION
-    case phPalEse_e_SetJcopDwnldState:
-      // ret = sendIoctlData(p, HAL_NFC_SET_DWNLD_STATUS, &inpOutData);
-      ret = ESESTATUS_SUCCESS;
+    /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+    case phPalEse_e_SetEseUpdateStatus:
+    {
+      ALOGD_IF(ese_debug_enabled, "phPalEse_spi_ioctl state = phPalEse_e_SetEseUpdateStatus");
+      ese_nxp_IoctlInOutData_t inpOutData;
+      memset(&inpOutData, 0x00, sizeof(ese_nxp_IoctlInOutData_t));
+      inpOutData.inp.data.nxpCmd.cmd_len = 1;
+      inpOutData.inp.data_source = 1;
+      uint8_t data = (uint8_t)level;
+      memcpy(inpOutData.inp.data.nxpCmd.p_cmd, &data,
+             sizeof(data));
+      ALOGD_IF(ese_debug_enabled, "Before phPalEse_e_SetEseUpdateStatus");
+      ret = pNfcAdapt.setEseUpdateState(&inpOutData);
+      ALOGD_IF(ese_debug_enabled, "After phPalEse_e_SetEseUpdateStatus");
+    }
       break;
 #endif
-    case phPalEse_e_DisablePwrCntrl:
-      ret = pNfcAdapt.HalIoctl(HAL_NFC_INHIBIT_PWR_CNTRL, &inpOutData);
-      break;
     default:
       ret = ESESTATUS_IOCTL_FAILED;
       break;
   }
   return ret;
 }
+
+/*******************************************************************************
+**
+** Function         phPalEse_spi_rf_off_timer_expired_cb
+**
+** Description      Sends event RF-OFF after expiry of debounce timer.
+**
+** Parameters       union sigval
+**
+** Returns          none
+**
+*******************************************************************************/
+void phPalEse_spi_rf_off_timer_expired_cb(union sigval) {
+  ALOGD_IF(true, "RF debounce timer expired...");
+  gIsRfStateOn = false;
+  StateMachine::GetInstance().ProcessExtEvent(EVT_RF_OFF);
+  // just to be sure that we acquired dwp channel before allowing any activity
+  // on SPI
+  usleep(100);
+  {
+    SyncEventGuard guard(gSpiTxLock);
+    ALOGD_IF(ese_debug_enabled, "%s: Notifying SPI_TX Wait if waiting...",
+             __FUNCTION__);
+    gSpiTxLock.notifyOne();
+  }
+  {
+    SyncEventGuard guard(gSpiOpenLock);
+    ALOGD_IF(ese_debug_enabled, "%s: Notifying SPI_OPEN Wait if waiting...",
+             __FUNCTION__);
+    gSpiOpenLock.notifyOne();
+  }
+}
+
+/*******************************************************************************
+**
+** Function         phPalEse_spi_start_debounce_timer
+**
+** Description      Starts a rf debounce timer
+**
+** Parameters       unsigned long millisecs
+**
+** Returns          none
+**
+*******************************************************************************/
+void phPalEse_spi_start_debounce_timer(unsigned long millisecs) {
+  if (sTimerInstance.set(millisecs, phPalEse_spi_rf_off_timer_expired_cb) ==
+      true) {
+    ALOGD_IF(true, "Starting RF debounce timer...");
+  } else {
+    ALOGE_IF(true, "Error, Starting RF debounce timer...");
+  }
+}
+
+/*******************************************************************************
+**
+** Function         phPalEse_spi_stop_debounce_timer
+**
+** Description      Stops the rf debounce timer.
+**
+** Parameters       none
+**
+** Returns          none
+**
+*******************************************************************************/
+void phPalEse_spi_stop_debounce_timer() {
+  ALOGD_IF(true, "Stopping RF debounce timer...");
+  sTimerInstance.kill();
+}
+
+/*******************************************************************************
+**
+** Function         phPalEse_spi_match_app_signatures
+**
+** Description      Utility function to match the app signatures
+**
+** Parameters       none
+**
+** Returns          none
+**
+*******************************************************************************/
+ESESTATUS phPalEse_spi_match_app_signatures(std::vector<uint8_t> signature) {
+  if (gOmapiAppSignature1 == signature)
+    return ESESTATUS_SUCCESS;
+  else if (gOmapiAppSignature2 == signature)
+    return ESESTATUS_SUCCESS;
+  else if (gOmapiAppSignature3 == signature)
+    return ESESTATUS_SUCCESS;
+  else if (gOmapiAppSignature4 == signature)
+    return ESESTATUS_SUCCESS;
+  else if (gOmapiAppSignature5 == signature)
+    return ESESTATUS_SUCCESS;
+  else
+    return ESESTATUS_FAILED;
+}
+/* MODIFIED-END by zhangjie,BUG-10277814*/

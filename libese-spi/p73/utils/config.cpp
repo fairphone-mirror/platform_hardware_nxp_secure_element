@@ -41,10 +41,7 @@ bool parseBytesString(std::string in, std::vector<uint8_t>& out) {
 
 }  // namespace
 
-ConfigValue::ConfigValue() {
-  value_unsigned_ = 0;
-  type_ = UNSIGNED;
-}
+ConfigValue::ConfigValue() { value_unsigned_ = 0; type_ = UNSIGNED; } // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
 
 ConfigValue::Type ConfigValue::getType() const { return type_; }
 
@@ -125,8 +122,8 @@ bool ConfigFile::hasKey(const std::string& key) {
 }
 
 ConfigValue& ConfigFile::getValue(const std::string& key) {
+  CHECK(values_.find(key) != values_.end()); // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
   auto search = values_.find(key);
-  CHECK(search != values_.end());
   return search->second;
 }
 

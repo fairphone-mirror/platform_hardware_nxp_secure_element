@@ -1,6 +1,6 @@
 /*******************************************************************************
  *
- *  Copyright 2018 NXP
+ *  Copyright 2018-2019 NXP // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -136,6 +136,7 @@ static uint8_t SelectLscSlotHash[] = {0x00, 0xA4, 0x04, 0x00, 0x10, 0xA0, 0x00,
 #define STORE_DATA_LEN 32
 #define STORE_DATA_TAG 0x4F
 
+#define MAX_LEN_LS_SCRIPT_PATH 256 // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
 /*******************************************************************************
 **
 ** Function:        Perform_LSC
@@ -507,17 +508,6 @@ LSCSTATUS LSC_ReadLsHash(uint8_t* hash, uint16_t* readHashLen, uint8_t slotId);
 **
 *******************************************************************************/
 LSCSTATUS LSC_UpdateLsHash(uint8_t* hash, long hashLen, uint8_t slotId);
-
-/*******************************************************************************
-**
-** Function:        LSC_ReadLscInfo
-**
-** Description:     Read the info of LS applet
-**
-** Returns:         SUCCESS/FAILURE
-**
-*******************************************************************************/
-LSCSTATUS LSC_ReadLscInfo(uint8_t* state, uint16_t* version);
 
 /*******************************************************************************
 **

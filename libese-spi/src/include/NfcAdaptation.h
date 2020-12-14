@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- *  Copyright 2018 NXP
+ *  Copyright 2018-2020 NXP // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -18,65 +18,56 @@
 #pragma once
 #include <pthread.h>
 
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+#include "SyncEvent.h"
+#include "hal_nxpese.h"
 #include <android/hardware/nfc/1.0/types.h>
 #include <phEseStatus.h>
 #include <utils/RefBase.h>
-#include <vendor/nxp/nxpnfc/1.0/INxpNfc.h>
-#include "hal_nxpese.h"
-using vendor::nxp::nxpnfc::V1_0::INxpNfc;
+#include <vendor/nxp/nxpnfc/2.0/INxpNfc.h>
+#include <vendor/nxp/nxpnfclegacy/1.0/INxpNfcLegacy.h>
 
-class ThreadMutex {
- public:
-  ThreadMutex();
-  virtual ~ThreadMutex();
-  void lock();
-  void unlock();
-  operator pthread_mutex_t*() { return &mMutex; }
+using ::vendor::nxp::nxpnfc::V2_0::NxpNfcHalEseState;
+using vendor::nxp::nxpnfc::V2_0::INxpNfc;
+using vendor::nxp::nxpnfclegacy::V1_0::INxpNfcLegacy;
+using ::android::sp;
+using vendor::nxp::nxpnfclegacy::V1_0::NxpNciExtnCmd;
+using vendor::nxp::nxpnfclegacy::V1_0::NxpNciExtnResp;
+class NxpNfcDeathRecipient;
 
- private:
-  pthread_mutex_t mMutex;
-};
+typedef struct phNxpNci_Extn_Cmd{
+  uint16_t cmd_len;
+  uint8_t p_cmd[256];
+}phNxpNci_Extn_Cmd_t;
 
-class ThreadCondVar : public ThreadMutex {
- public:
-  ThreadCondVar();
-  virtual ~ThreadCondVar();
-  void signal();
-  void wait();
-  operator pthread_cond_t*() { return &mCondVar; }
-  operator pthread_mutex_t*() {
-    return ThreadMutex::operator pthread_mutex_t*();
-  }
-
- private:
-  pthread_cond_t mCondVar;
-};
-
-class AutoThreadMutex {
- public:
-  AutoThreadMutex(ThreadMutex& m);
-  virtual ~AutoThreadMutex();
-  operator ThreadMutex&() { return mm; }
-  operator pthread_mutex_t*() { return (pthread_mutex_t*)mm; }
-
- private:
-  ThreadMutex& mm;
-};
+typedef struct phNxpNci_Extn_Resp{
+  uint32_t status;
+  uint16_t rsp_len;
+  uint8_t p_rsp[256];
+}phNxpNci_Extn_Resp_t;
 
 class NfcAdaptation {
  public:
-  virtual ~NfcAdaptation();
-  void Initialize();
-  static NfcAdaptation& GetInstance();
-  static ESESTATUS HalIoctl(long data_len, void* p_data);
-  ese_nxp_IoctlInOutData_t* mCurrentIoctlData;
+   ~NfcAdaptation();
+   void Initialize();
+   static NfcAdaptation &GetInstance();
+   static ESESTATUS HalIoctl(long data_len, void *p_data);
+   static ESESTATUS notifyHciEvtProcessComplete();
+   void resetNxpNfcHalReference();
+   static ESESTATUS resetEse(uint64_t level);
+   static ESESTATUS setEseUpdateState(void* p_data);
+   static uint32_t HalNciTransceive(phNxpNci_Extn_Cmd_t* in,phNxpNci_Extn_Resp_t* out);
+   ese_nxp_IoctlInOutData_t *mCurrentIoctlData;
+   NxpNciExtnResp mNciResp;
 
  private:
   NfcAdaptation();
-  static NfcAdaptation* mpInstance;
-  static ThreadMutex sLock;
-  static ThreadMutex sIoctlLock;
-  ThreadCondVar mCondVar;
-  static ThreadCondVar mHalIoctlEvent;
+  static Mutex sLock;
+  static Mutex sIoctlLock;
+  static NfcAdaptation *mpInstance;
   static android::sp<INxpNfc> mHalNxpNfc;
+  static android::sp<INxpNfcLegacy> mHalNxpNfcLegacy;
+
+  sp<NxpNfcDeathRecipient> mNxpNfcDeathRecipient;
+  /* MODIFIED-END by zhangjie,BUG-10277814*/
 };

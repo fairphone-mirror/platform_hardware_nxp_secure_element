@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- *  Copyright 2018 NXP
+ *  Copyright 2018-2019 NXP // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -112,9 +112,11 @@ ESESTATUS phNxpEse_spiIoctl(uint64_t ioctlType, void* p_data);
  * \retval ESESTATUS_SUCCESS On Success ESESTATUS_SUCCESS else proper error code
  *
  */
-ESESTATUS phNxpEse_open(phNxpEse_initParams initParams);
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+ESESTATUS phNxpEse_open(phNxpEse_initParams initParams, bool isSpiDwpSyncReqd = true);
 
-/**
+/**F
+// MODIFIED-END by zhangjie, BUG-10277814
  * \ingroup spi_libese
  * \brief It opens the physical connectio with ESE () and creates required
  *        client thread for operation. This will get priority access to ESE
@@ -164,7 +166,7 @@ ESESTATUS phNxpEse_deInit(void);
  *
  */
 
-ESESTATUS phNxpEse_close(void);
+ESESTATUS phNxpEse_close(bool isSpiDwpSyncReqd = true); // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
 
 /**
  * \ingroup spi_libese

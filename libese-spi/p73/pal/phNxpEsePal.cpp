@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- *  Copyright 2018 NXP
+ *  Copyright 2018-2019 NXP // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -166,7 +166,10 @@ ESESTATUS phPalEse_ioctl(phPalEse_ControlCode_t eControlCode, void* pDevHandle,
   ALOGD_IF(ese_debug_enabled, "phPalEse_spi_ioctl(), ioctl %x , level %lx",
            eControlCode, level);
 
-  if (NULL == pDevHandle) {
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  if ((NULL == pDevHandle) && (eControlCode != phPalEse_e_SetEseUpdateStatus)) {
+    ALOGD_IF(ese_debug_enabled, "pDevHandle is null");
+    /* MODIFIED-END by zhangjie,BUG-10277814*/
     return ESESTATUS_IOCTL_FAILED;
   }
 #ifdef SPI_ENABLED

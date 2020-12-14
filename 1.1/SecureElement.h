@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- *  Copyright 2018 NXP
+ *  Copyright 2018-2019 NXP // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -25,6 +25,7 @@
 #include <string>
 
 #include "phNxpEse_Api.h"
+#include <SyncEvent.h> // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
 
 namespace android {
 namespace hardware {
@@ -35,6 +36,7 @@ namespace implementation {
 using ::android::sp;
 using ::android::hardware::hidl_vec;
 using ::android::hardware::Return;
+using ::android::hardware::secure_element::V1_0::ISecureElementHalCallback; // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
 using ::android::hardware::Void;
 using ::android::hardware::secure_element::V1_0::LogicalChannelResponse;
 using ::android::hardware::secure_element::V1_0::SecureElementStatus;
@@ -69,15 +71,20 @@ struct SecureElement : public V1_1::ISecureElement,
   Return<SecureElementStatus> closeChannel(uint8_t channelNumber) override;
   void serviceDied(uint64_t /*cookie*/, const wp<IBase>& /*who*/) override;
   void onStateChange(bool result, std::string reason);
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  static void reInitSeService(const sp<ISecureElement> &seContxt);
 
- private:
-  uint8_t mOpenedchannelCount = 0;
+private:
+  uint8_t mOpenedchannelCount;
+  Mutex seHalLock;
   bool mOpenedChannels[MAX_LOGICAL_CHANNELS];
   static sp<V1_0::ISecureElementHalCallback> mCallbackV1_0;
   static sp<V1_1::ISecureElementHalCallback> mCallbackV1_1;
   Return<SecureElementStatus> seHalDeInit();
   ESESTATUS seHalInit();
   bool isSeInitialized();
+  Return<SecureElementStatus> internalCloseChannel(uint8_t channelNumber);
+  /* MODIFIED-END by zhangjie,BUG-10277814*/
 };
 
 }  // namespace implementation
