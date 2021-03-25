@@ -1,6 +1,6 @@
 cc_library_shared {
 
-    name: "ese_spi_nxp",
+    name: "_deprecated_ese_spi_nxp",
     defaults: ["hidl_defaults"],
     proprietary: true,
 
@@ -75,7 +75,7 @@ cc_library_shared {
 
 cc_library_shared {
 
-    name: "ls_client",
+    name: "_deprecated_ls_client",
     defaults: ["hidl_defaults"],
     proprietary: true,
 
@@ -99,7 +99,7 @@ cc_library_shared {
 }
 
 cc_binary {
-    name: "android.hardware.secure_element@1.2-service",
+    name: "_deprecated_android.hardware.secure_element@1.2-service",
     relative_install_path: "hw",
     init_rc: ["1.2/android.hardware.secure_element@1.2-service.rc"],
     proprietary: true,
