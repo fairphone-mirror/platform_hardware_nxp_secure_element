@@ -18,6 +18,7 @@
 #ifndef _PHNXPSPILIB_H_
 #define _PHNXPSPILIB_H_
 
+#include <IntervalTimer.h> // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
 #include <phNxpEseFeatures.h>
 #include <phNxpEse_Api.h>
 

@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- *  Copyright 2018 NXP
+ *  Copyright 2018-2020 NXP // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -18,6 +18,10 @@
 #define LOG_TAG "NxpEseHal"
 #include <log/log.h>
 
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+#include "StateMachine.h"
+#include "StateMachineInfo.h"
+/* MODIFIED-END by zhangjie,BUG-10277814*/
 #include <cutils/properties.h>
 #include <ese_config.h>
 #include <phNxpEseFeatures.h>
@@ -33,14 +37,13 @@
   ({ phPalEse_print_packet("RECV", data, len); })
 static int phNxpEse_readPacket(void* pDevHandle, uint8_t* pBuffer,
                                int nNbBytesToRead);
-#ifdef NXP_ESE_JCOP_DWNLD_PROTECTION
-static ESESTATUS phNxpEse_checkJcopDwnldState(void);
-static ESESTATUS phNxpEse_setJcopDwnldState(phNxpEse_JcopDwnldState state);
-#endif
 #ifdef NXP_NFCC_SPI_FW_DOWNLOAD_SYNC
 static ESESTATUS phNxpEse_checkFWDwnldStatus(void);
 #endif
-static void phNxpEse_GetMaxTimer(unsigned long* pMaxTimer);
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+extern void phNxpEse_secureTimerStop();
+void phNxpEse_GetMaxTimer(unsigned long *pMaxTimer);
+/* MODIFIED-END by zhangjie,BUG-10277814*/
 #ifdef NXP_SECURE_TIMER_SESSION
 static unsigned char* phNxpEse_GgetTimerTlvBuffer(unsigned char* timer_buffer,
                                                   unsigned int value);
@@ -50,6 +53,10 @@ static unsigned char* phNxpEse_GgetTimerTlvBuffer(unsigned char* timer_buffer,
 /* ESE Context structure */
 phNxpEse_Context_t nxpese_ctxt;
 bool ese_debug_enabled = true;
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+SyncEvent gSpiOpenLock;
+extern uint8_t gMfcAppSessionCount;
+/* MODIFIED-END by zhangjie,BUG-10277814*/
 
 /******************************************************************************
  * Function         phNxpLog_InitializeLogLevel
@@ -139,9 +146,16 @@ ESESTATUS phNxpEse_init(phNxpEse_initParams initParams) {
 
   /* T=1 Protocol layer open */
   wConfigStatus = phNxpEseProto7816_Open(protoInitParam);
-  if (ESESTATUS_FAILED == wConfigStatus) {
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  if ((ESESTATUS_FAILED == wConfigStatus) ||
+      (ESESTATUS_WRITE_FAILED == wConfigStatus) ||
+      (ESESTATUS_READ_FAILED == wConfigStatus)) {
     wConfigStatus = ESESTATUS_FAILED;
     ALOGE("phNxpEseProto7816_Open failed");
+    if (ESESTATUS_SUCCESS == phNxpEse_close()) {
+      ALOGE("phNxpEse Close was success");
+    }
+    /* MODIFIED-END by zhangjie,BUG-10277814*/
   }
   return wConfigStatus;
 }
@@ -157,7 +171,7 @@ ESESTATUS phNxpEse_init(phNxpEse_initParams initParams) {
  *                  In case of failure returns other failure value.
  *
  ******************************************************************************/
-ESESTATUS phNxpEse_open(phNxpEse_initParams initParams) {
+ESESTATUS phNxpEse_open(phNxpEse_initParams initParams, bool isSpiDwpSyncReqd) { // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
   phPalEse_Config_t tPalConfig;
   ESESTATUS wConfigStatus = ESESTATUS_SUCCESS;
   unsigned long int tpm_enable = 0;
@@ -167,8 +181,23 @@ ESESTATUS phNxpEse_open(phNxpEse_initParams initParams) {
   ESESTATUS wSpmStatus = ESESTATUS_SUCCESS;
   spm_state_t current_spm_state = SPM_STATE_INVALID;
 #endif
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  ALOGD("%s: Enter", __FUNCTION__);
 
-  ALOGE("phNxpEse_open Enter");
+  phNxpEse_secureTimerStop();
+
+  {
+    SyncEventGuard guard(gSpiOpenLock);
+    ALOGD_IF(ese_debug_enabled, "%s: CurrentState:%d", __FUNCTION__,
+             StateMachine::GetInstance().GetCurrentState());
+    if ((eStates_t)ST_SPI_CLOSED_RF_BUSY ==
+        (eStates_t)StateMachine::GetInstance().GetCurrentState()) {
+      ALOGD_IF(ese_debug_enabled, "%s: NFC in Use", __FUNCTION__);
+      return ESESTATUS_FAILED;
+    }
+  }
+  ALOGD("%s: Proceed with open...", __FUNCTION__);
+  /* MODIFIED-END by zhangjie,BUG-10277814*/
   /*When spi channel is already opened return status as FAILED*/
   if (nxpese_ctxt.EseLibStatus != ESE_STATUS_CLOSE) {
     ALOGD_IF(ese_debug_enabled, "already opened\n");
@@ -178,10 +207,12 @@ ESESTATUS phNxpEse_open(phNxpEse_initParams initParams) {
   phNxpEse_memset(&nxpese_ctxt, 0x00, sizeof(nxpese_ctxt));
   phNxpEse_memset(&tPalConfig, 0x00, sizeof(tPalConfig));
 
-  ALOGE("MW SEAccessKit Version");
-  ALOGE("Android Version:0x%x", NXP_ANDROID_VER);
-  ALOGE("Major Version:0x%x", ESELIB_MW_VERSION_MAJ);
-  ALOGE("Minor Version:0x%x", ESELIB_MW_VERSION_MIN);
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  ALOGD("MW SEAccessKit Version");
+  ALOGD("Android Version:0x%x", NXP_ANDROID_VER);
+  ALOGD("Major Version:0x%x", ESELIB_MW_VERSION_MAJ);
+  ALOGD("Minor Version:0x%x", ESELIB_MW_VERSION_MIN);
+  /* MODIFIED-END by zhangjie,BUG-10277814*/
 
   if (EseConfig::hasKey(NAME_NXP_TP_MEASUREMENT)) {
     tpm_enable = EseConfig::getUnsigned(NAME_NXP_TP_MEASUREMENT);
@@ -196,7 +227,7 @@ ESESTATUS phNxpEse_open(phNxpEse_initParams initParams) {
   if (EseConfig::hasKey(NAME_NXP_POWER_SCHEME)) {
     num = EseConfig::getUnsigned(NAME_NXP_POWER_SCHEME);
     nxpese_ctxt.pwr_scheme = num;
-    ALOGE("Power scheme read from config file - %lu", num);
+    ALOGD("Power scheme read from config file - %lu", num); // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
   } else {
     nxpese_ctxt.pwr_scheme = PN67T_POWER_SCHEME;
     ALOGE("Power scheme not defined in config file - %lu", num);
@@ -219,6 +250,21 @@ ESESTATUS phNxpEse_open(phNxpEse_initParams initParams) {
     ALOGE("phPalEse_Init Failed");
     goto clean_and_return;
   }
+
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  if (!gMfcAppSessionCount && isSpiDwpSyncReqd) {
+    eStatus_t statusSpiSessionOpen =
+        StateMachine::GetInstance().ProcessExtEvent(EVT_SPI_SESSION_OPEN);
+    if (statusSpiSessionOpen != SM_STATUS_SUCCESS) {
+      ALOGE(" %s : State Transition to SPI_OPEN Failed", __FUNCTION__);
+      ALOGE(" %s:  NFC in USE..", __FUNCTION__);
+      goto clean_and_return;
+    }
+  }
+
+  StateMachine::GetInstance().ProcessExtEvent(EVT_SPI_DEVICE_OPEN);
+  /* MODIFIED-END by zhangjie,BUG-10277814*/
+
   /* Copying device handle to ESE Lib context*/
   nxpese_ctxt.pDevHandle = tPalConfig.pDevHandle;
 
@@ -251,8 +297,11 @@ ESESTATUS phNxpEse_open(phNxpEse_initParams initParams) {
     wConfigStatus = ESESTATUS_FAILED;
     goto clean_and_return_1;
   } else {
-    if ((current_spm_state & SPM_STATE_SPI) |
-        (current_spm_state & SPM_STATE_SPI_PRIO)) {
+    /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+    if (((current_spm_state & SPM_STATE_SPI) |
+        (current_spm_state & SPM_STATE_SPI_PRIO)) &&
+        !(current_spm_state & SPM_STATE_SPI_FAILED)) {
+        /* MODIFIED-END by zhangjie,BUG-10277814*/
       ALOGE(" %s : SPI is already opened...second instance not allowed",
             __FUNCTION__);
       wConfigStatus = ESESTATUS_FAILED;
@@ -268,17 +317,6 @@ ESESTATUS phNxpEse_open(phNxpEse_initParams initParams) {
 #endif
   phNxpEse_memcpy(&nxpese_ctxt.initParams, &initParams,
                   sizeof(phNxpEse_initParams));
-#ifdef NXP_ESE_JCOP_DWNLD_PROTECTION
-  /* Updating ESE power state based on the init mode */
-  if (ESE_MODE_OSU == nxpese_ctxt.initParams.initMode) {
-    ALOGE("%s Init mode ---->OSU", __FUNCTION__);
-    wConfigStatus = phNxpEse_checkJcopDwnldState();
-    if (wConfigStatus != ESESTATUS_SUCCESS) {
-      ALOGE("phNxpEse_checkJcopDwnldState failed");
-      goto clean_and_return_1;
-    }
-  }
-#endif
   wSpmStatus = phNxpEse_SPM_ConfigPwr(SPM_POWER_ENABLE);
   if (wSpmStatus != ESESTATUS_SUCCESS) {
     ALOGE("phNxpEse_SPM_ConfigPwr: enabling power Failed");
@@ -313,6 +351,7 @@ clean_and_return_2:
     phPalEse_close(nxpese_ctxt.pDevHandle);
     phNxpEse_memset(&nxpese_ctxt, 0x00, sizeof(nxpese_ctxt));
   }
+  StateMachine::GetInstance().ProcessExtEvent(EVT_SPI_DEVICE_CLOSE); // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
   nxpese_ctxt.EseLibStatus = ESE_STATUS_CLOSE;
   nxpese_ctxt.spm_power_state = false;
   return ESESTATUS_FAILED;
@@ -438,16 +477,6 @@ ESESTATUS phNxpEse_openPrioSession(phNxpEse_initParams initParams) {
   }
   phNxpEse_memcpy(&nxpese_ctxt.initParams, &initParams.initMode,
                   sizeof(phNxpEse_initParams));
-#ifdef NXP_ESE_JCOP_DWNLD_PROTECTION
-  /* Updating ESE power state based on the init mode */
-  if (ESE_MODE_OSU == nxpese_ctxt.initParams.initMode) {
-    wConfigStatus = phNxpEse_checkJcopDwnldState();
-    if (wConfigStatus != ESESTATUS_SUCCESS) {
-      ALOGE("phNxpEse_checkJcopDwnldState failed");
-      goto clean_and_return_1;
-    }
-  }
-#endif
   wSpmStatus = phNxpEse_SPM_ConfigPwr(SPM_POWER_PRIO_ENABLE);
   if (wSpmStatus != ESESTATUS_SUCCESS) {
     ALOGE("phNxpEse_SPM_ConfigPwr: enabling power for spi prio Failed");
@@ -494,7 +523,7 @@ clean_and_return:
 #ifdef SPM_INTEGRATED
   wSpmStatus = phNxpEse_SPM_ConfigPwr(SPM_POWER_DISABLE);
   if (wSpmStatus != ESESTATUS_SUCCESS) {
-    ALOGE("phNxpEse_SPM_ConfigPwr: disabling power Failed");
+    ALOGE("phNxpEse_SPM_ConfigPwr : disabling power Failed"); // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
   }
 clean_and_return_1:
   phNxpEse_SPM_DeInit();
@@ -508,77 +537,7 @@ clean_and_return_2:
   nxpese_ctxt.spm_power_state = false;
   return ESESTATUS_FAILED;
 }
-#ifdef NXP_ESE_JCOP_DWNLD_PROTECTION
-/******************************************************************************
- * Function         phNxpEse_setJcopDwnldState
- *
- * Description      This function is  used to check whether JCOP OS
- *                  download can be started or not.
- *
- * Returns          returns  ESESTATUS_SUCCESS or ESESTATUS_FAILED
- *
- ******************************************************************************/
-static ESESTATUS phNxpEse_setJcopDwnldState(phNxpEse_JcopDwnldState state) {
-  ESESTATUS wSpmStatus = ESESTATUS_SUCCESS;
-  ESESTATUS wConfigStatus = ESESTATUS_FAILED;
-  ALOGE("phNxpEse_setJcopDwnldState Enter");
 
-  wSpmStatus = phNxpEse_SPM_SetJcopDwnldState(state);
-  if (wSpmStatus == ESESTATUS_SUCCESS) {
-    wConfigStatus = ESESTATUS_SUCCESS;
-  }
-
-  return wConfigStatus;
-}
-
-/******************************************************************************
- * Function         phNxpEse_checkJcopDwnldState
- *
- * Description      This function is  used to check whether JCOP OS
- *                  download can be started or not.
- *
- * Returns          returns  ESESTATUS_SUCCESS or ESESTATUS_BUSY
- *
- ******************************************************************************/
-static ESESTATUS phNxpEse_checkJcopDwnldState(void) {
-  ALOGE("phNxpEse_checkJcopDwnld Enter");
-  ESESTATUS wSpmStatus = ESESTATUS_SUCCESS;
-  spm_state_t current_spm_state = SPM_STATE_INVALID;
-  uint8_t ese_dwnld_retry = 0x00;
-  ESESTATUS status = ESESTATUS_FAILED;
-
-  wSpmStatus = phNxpEse_SPM_GetState(&current_spm_state);
-  if (wSpmStatus == ESESTATUS_SUCCESS) {
-    /* Check current_spm_state and update config/Spm status*/
-    if ((current_spm_state & SPM_STATE_JCOP_DWNLD) ||
-        (current_spm_state & SPM_STATE_WIRED))
-      return ESESTATUS_BUSY;
-
-    status = phNxpEse_setJcopDwnldState(JCP_DWNLD_INIT);
-    if (status == ESESTATUS_SUCCESS) {
-      while (ese_dwnld_retry < ESE_JCOP_OS_DWNLD_RETRY_CNT) {
-        ALOGE("ESE_JCOP_OS_DWNLD_RETRY_CNT retry count");
-        wSpmStatus = phNxpEse_SPM_GetState(&current_spm_state);
-        if (wSpmStatus == ESESTATUS_SUCCESS) {
-          if ((current_spm_state & SPM_STATE_JCOP_DWNLD)) {
-            status = ESESTATUS_SUCCESS;
-            break;
-          }
-        } else {
-          status = ESESTATUS_FAILED;
-          break;
-        }
-        phNxpEse_Sleep(
-            200000); /*sleep for 200 ms checking for jcop dwnld status*/
-        ese_dwnld_retry++;
-      }
-    }
-  }
-
-  ALOGE("phNxpEse_checkJcopDwnldState status %x", status);
-  return status;
-}
-#endif
 /******************************************************************************
  * Function         phNxpEse_Transceive
  *
@@ -626,7 +585,7 @@ ESESTATUS phNxpEse_Transceive(phNxpEse_data* pCmd, phNxpEse_data* pRsp) {
  *                  ESESTATUS_FAILED(1)
  ******************************************************************************/
 ESESTATUS phNxpEse_reset(void) {
-  ESESTATUS status = ESESTATUS_SUCCESS;
+  ESESTATUS status = ESESTATUS_FAILED; // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
   unsigned long maxTimer = 0;
 #ifdef SPM_INTEGRATED
   ESESTATUS wSpmStatus = ESESTATUS_SUCCESS;
@@ -636,9 +595,13 @@ ESESTATUS phNxpEse_reset(void) {
   ALOGD_IF(ese_debug_enabled, " %s Enter \n", __FUNCTION__);
   /* Do an interface reset, don't wait to see if JCOP went through a full power
    * cycle or not */
-  ESESTATUS bStatus = phNxpEseProto7816_IntfReset(
-      (phNxpEseProto7816SecureTimer_t*)&nxpese_ctxt.secureTimerParams);
-  if (!bStatus) status = ESESTATUS_FAILED;
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  status = phNxpEseProto7816_IntfReset(
+      (phNxpEseProto7816SecureTimer_t *)&nxpese_ctxt.secureTimerParams);
+  if (status != ESESTATUS_SUCCESS) {
+    ALOGE("phNxpEseProto7816_IntfReset Failed");
+  }
+  /* MODIFIED-END by zhangjie,BUG-10277814*/
   ALOGD_IF(ese_debug_enabled,
            "%s secureTimer1 0x%x secureTimer2 0x%x secureTimer3 0x%x",
            __FUNCTION__, nxpese_ctxt.secureTimerParams.secureTimer1,
@@ -682,7 +645,7 @@ ESESTATUS phNxpEse_reset(void) {
  *                  ESESTATUS_FAILED(1)
  ******************************************************************************/
 ESESTATUS phNxpEse_resetJcopUpdate(void) {
-  ESESTATUS status = ESESTATUS_SUCCESS;
+  ESESTATUS status = ESESTATUS_FAILED; // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
 
 #ifdef SPM_INTEGRATED
 #ifdef NXP_POWER_SCHEME_SUPPORT
@@ -695,7 +658,7 @@ ESESTATUS phNxpEse_resetJcopUpdate(void) {
 
   /* Reset interface after every reset irrespective of
   whether JCOP did a full power cycle or not. */
-  status = phNxpEseProto7816_Reset();
+  //status = phNxpEseProto7816_Reset(); // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
 
 #ifdef SPM_INTEGRATED
 #ifdef NXP_POWER_SCHEME_SUPPORT
@@ -706,14 +669,12 @@ ESESTATUS phNxpEse_resetJcopUpdate(void) {
       status = phNxpEse_SPM_ConfigPwr(SPM_POWER_RESET);
       if (status != ESESTATUS_SUCCESS) {
         ALOGE("phNxpEse_resetJcopUpdate: reset Failed");
-        status = ESESTATUS_FAILED;
       }
     } else if (num == 3) {
       ALOGD_IF(ese_debug_enabled, " %s Call eSE Chip Reset \n", __FUNCTION__);
       status = phNxpEse_chipReset();
       if (status != ESESTATUS_SUCCESS) {
         ALOGE("phNxpEse_resetJcopUpdate: chip reset Failed");
-        status = ESESTATUS_FAILED;
       }
     } else {
       ALOGD_IF(ese_debug_enabled, " %s Invalid Power scheme \n", __FUNCTION__);
@@ -724,7 +685,6 @@ ESESTATUS phNxpEse_resetJcopUpdate(void) {
     status = phNxpEse_SPM_ConfigPwr(SPM_POWER_RESET);
     if (status != ESESTATUS_SUCCESS) {
       ALOGE("phNxpEse_SPM_ConfigPwr: reset Failed");
-      status = ESESTATUS_FAILED;
     }
   }
 #endif
@@ -737,6 +697,7 @@ ESESTATUS phNxpEse_resetJcopUpdate(void) {
     ALOGE("phNxpEse_resetJcopUpdate Failed");
   }
 #endif
+  status = phNxpEseProto7816_Reset(); // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
 
   ALOGD_IF(ese_debug_enabled, " %s Exit \n", __FUNCTION__);
   return status;
@@ -770,12 +731,11 @@ ESESTATUS phNxpEse_EndOfApdu(void) {
  *
  ******************************************************************************/
 ESESTATUS phNxpEse_chipReset(void) {
-  ESESTATUS status = ESESTATUS_SUCCESS;
+  ESESTATUS status = ESESTATUS_FAILED; // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
   ESESTATUS bStatus = ESESTATUS_FAILED;
   if (nxpese_ctxt.pwr_scheme == PN80T_EXT_PMU_SCHEME) {
     bStatus = phNxpEseProto7816_Reset();
     if (!bStatus) {
-      status = ESESTATUS_FAILED;
       ALOGE("Inside phNxpEse_chipReset, phNxpEseProto7816_Reset Failed");
     }
     status = phPalEse_ioctl(phPalEse_e_ChipRst, nxpese_ctxt.pDevHandle, 6);
@@ -784,7 +744,6 @@ ESESTATUS phNxpEse_chipReset(void) {
     }
   } else {
     ALOGE("phNxpEse_chipReset is not supported in legacy power scheme");
-    status = ESESTATUS_FAILED;
   }
   return status;
 }
@@ -799,26 +758,11 @@ ESESTATUS phNxpEse_chipReset(void) {
  ******************************************************************************/
 ESESTATUS phNxpEse_deInit(void) {
   ESESTATUS status = ESESTATUS_SUCCESS;
-  unsigned long maxTimer = 0;
+  ALOGD_IF(ese_debug_enabled, "%s Enter", __FUNCTION__); // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
   status = phNxpEseProto7816_Close(
       (phNxpEseProto7816SecureTimer_t*)&nxpese_ctxt.secureTimerParams);
   if (status == ESESTATUS_FAILED) {
     status = ESESTATUS_FAILED;
-  } else {
-    ALOGD_IF(ese_debug_enabled,
-             "%s secureTimer1 0x%x secureTimer2 0x%x secureTimer3 0x%x",
-             __FUNCTION__, nxpese_ctxt.secureTimerParams.secureTimer1,
-             nxpese_ctxt.secureTimerParams.secureTimer2,
-             nxpese_ctxt.secureTimerParams.secureTimer3);
-    phNxpEse_GetMaxTimer(&maxTimer);
-#ifdef SPM_INTEGRATED
-#ifdef NXP_SECURE_TIMER_SESSION
-    status = phNxpEse_SPM_DisablePwrControl(maxTimer);
-    if (status != ESESTATUS_SUCCESS) {
-      ALOGE("%s phNxpEseP61_DisablePwrCntrl: failed", __FUNCTION__);
-    }
-#endif
-#endif
   }
   return status;
 }
@@ -832,9 +776,11 @@ ESESTATUS phNxpEse_deInit(void) {
  * Returns          Always return ESESTATUS_SUCCESS (0).
  *
  ******************************************************************************/
-ESESTATUS phNxpEse_close(void) {
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+ESESTATUS phNxpEse_close(bool isSpiDwpSyncReqd) {
   ESESTATUS status = ESESTATUS_SUCCESS;
-
+  ALOGD_IF(ese_debug_enabled, "%s Enter", __FUNCTION__);
+  /* MODIFIED-END by zhangjie,BUG-10277814*/
   if ((ESE_STATUS_CLOSE == nxpese_ctxt.EseLibStatus)) {
     ALOGE(" %s ESE Not Initialized \n", __FUNCTION__);
     return ESESTATUS_NOT_INITIALISED;
@@ -848,18 +794,10 @@ ESESTATUS phNxpEse_close(void) {
   /* Release the Access of  */
   wSpmStatus = phNxpEse_SPM_ConfigPwr(SPM_POWER_DISABLE);
   if (wSpmStatus != ESESTATUS_SUCCESS) {
-    ALOGE("phNxpEse_SPM_ConfigPwr: disabling power Failed");
+    ALOGE("phNxpEse_SPM_ConfigPwr : disabling power Failed"); // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
   } else {
     nxpese_ctxt.spm_power_state = false;
   }
-#ifdef NXP_ESE_JCOP_DWNLD_PROTECTION
-  if (ESE_MODE_OSU == nxpese_ctxt.initParams.initMode) {
-    status = phNxpEse_setJcopDwnldState(JCP_SPI_DWNLD_COMPLETE);
-    if (status != ESESTATUS_SUCCESS) {
-      ALOGE("%s: phNxpEse_setJcopDwnldState failed", __FUNCTION__);
-    }
-  }
-#endif
   wSpmStatus = phNxpEse_SPM_DeInit();
   if (wSpmStatus != ESESTATUS_SUCCESS) {
     ALOGE("phNxpEse_SPM_DeInit Failed");
@@ -872,7 +810,14 @@ ESESTATUS phNxpEse_close(void) {
     ALOGD_IF(ese_debug_enabled,
              "phNxpEse_close - ESE Context deinit completed");
   }
+
   /* Return success always */
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  StateMachine::GetInstance().ProcessExtEvent(EVT_SPI_DEVICE_CLOSE);
+  if (!gMfcAppSessionCount && isSpiDwpSyncReqd) {
+    StateMachine::GetInstance().ProcessExtEvent(EVT_SPI_SESSION_CLOSE);
+  }
+  /* MODIFIED-END by zhangjie,BUG-10277814*/
   return status;
 }
 
@@ -904,7 +849,7 @@ ESESTATUS phNxpEse_read(uint32_t* data_len, uint8_t** pp_data) {
     status = ESESTATUS_FAILED;
   } else {
     PH_PAL_ESE_PRINT_PACKET_RX(nxpese_ctxt.p_read_buff, ret);
-    *data_len = ret;
+    *data_len = (uint32_t)ret; // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
     *pp_data = nxpese_ctxt.p_read_buff;
     status = ESESTATUS_SUCCESS;
   }
@@ -1126,7 +1071,10 @@ void phNxpEse_free(void* ptr) {
  * Returns          void.
  *
  ******************************************************************************/
-static void phNxpEse_GetMaxTimer(unsigned long* pMaxTimer) {
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+void phNxpEse_GetMaxTimer(unsigned long *pMaxTimer) {
+  ALOGD_IF(ese_debug_enabled, "%s Enter", __FUNCTION__);
+  /* MODIFIED-END by zhangjie,BUG-10277814*/
   /* Finding the max. of the timer value */
   *pMaxTimer = nxpese_ctxt.secureTimerParams.secureTimer1;
   if (*pMaxTimer < nxpese_ctxt.secureTimerParams.secureTimer2)
@@ -1140,7 +1088,7 @@ static void phNxpEse_GetMaxTimer(unsigned long* pMaxTimer) {
   /* Add extra 5% to the timer */
   *pMaxTimer +=
       CONVERT_TO_PERCENTAGE(*pMaxTimer, ADDITIONAL_SECURE_TIME_PERCENTAGE);
-  ALOGE("%s Max timer value = %lu", __FUNCTION__, *pMaxTimer);
+  ALOGD("%s Exit Max timer value = %lu", __FUNCTION__, *pMaxTimer); // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
   return;
 }
 
@@ -1156,7 +1104,7 @@ static void phNxpEse_GetMaxTimer(unsigned long* pMaxTimer) {
 ESESTATUS phNxpEse_DisablePwrCntrl(void) {
   ESESTATUS status = ESESTATUS_SUCCESS;
   unsigned long maxTimer = 0;
-  ALOGE("%s Enter", __FUNCTION__);
+  ALOGD("%s Enter", __FUNCTION__); // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
   phNxpEse_GetMaxTimer(&maxTimer);
 #ifdef NXP_SECURE_TIMER_SESSION
   status = phNxpEse_SPM_DisablePwrControl(maxTimer);

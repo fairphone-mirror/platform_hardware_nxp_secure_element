@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- *  Copyright 2018 NXP
+ *  Copyright 2018-2019 NXP // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -24,6 +24,10 @@
 #define _PHNXPESE_PAL_SPI_H
 
 /* Basic type definitions */
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+#include <IntervalTimer.h>
+#include <StateMachineInfo.h>
+/* MODIFIED-END by zhangjie,BUG-10277814*/
 #include <phNxpEsePal.h>
 
 /*!
@@ -53,6 +57,13 @@
  * \brief ESE wakeup delay in case of write error retry
  */
 #define NAD_POLLING_SCALER 10
+
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+/*!
+ * \brief Magic type specific to the ESE device driver
+ */
+#define P61_MAGIC 0xEA
+/* MODIFIED-END by zhangjie,BUG-10277814*/
 
 /* Function declarations */
 /**
@@ -145,5 +156,54 @@ void phPalEse_spi_print_packet(const char* pString, const uint8_t* p_data,
  *
  */
 void phPalEse_spi_sleep(uint32_t usec);
+
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+/**
+ * \ingroup eSe_PAL_Spi
+ * \brief This function stops a rf debounce timer
+ *
+ * \param[in]
+ *
+ * \retval   void
+ *
+ */
+void phPalEse_spi_stop_debounce_timer();
+
+/**
+ * \ingroup eSe_PAL_Spi
+ * \brief This function starts a rf denounce timer
+ *
+ * \param[in]    millisecs    - number of millisec
+ *
+ * \retval   void
+ *
+ */
+void phPalEse_spi_start_debounce_timer(unsigned long millisecs);
+
+/**
+ * \ingroup eSe_PAL_Spi
+ * \brief This function sends rf off event to state machine
+ *
+ * \param[in]
+ *
+ * \retval   void
+ *
+ */
+void phPalEse_spi_rf_off_timer_expired_cb(union sigval);
+
+/*******************************************************************************
+**
+** Function         phPalEse_spi_match_app_signatures
+**
+** Description
+**
+** Parameters       none
+**
+** Returns          true/false
+**
+*******************************************************************************/
+ESESTATUS phPalEse_spi_match_app_signatures(std::vector<uint8_t> signature);
+/* MODIFIED-END by zhangjie,BUG-10277814*/
+
 /** @} */
 #endif /*  _PHNXPESE_PAL_SPI_H    */

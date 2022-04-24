@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- *  Copyright 2018 NXP
+ *  Copyright 2018-2019 NXP // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -35,6 +35,16 @@
 #define NAME_NXP_MAX_RNACK_RETRY "NXP_MAX_RNACK_RETRY"
 #define NAME_NXP_SPI_WRITE_TIMEOUT "NXP_SPI_WRITE_TIMEOUT"
 #define NAME_NXP_ESE_DEV_NODE "NXP_ESE_DEV_NODE"
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+#define NAME_NXP_SPI_TERMINAL_NAME "NXP_SPI_TERMINAL_NAME"
+#define NAME_NXP_OMAPI_APP_SIGNATURE_1 "NXP_OMAPI_APP_SIGNATURE_1"
+#define NAME_NXP_OMAPI_APP_SIGNATURE_2 "NXP_OMAPI_APP_SIGNATURE_2"
+#define NAME_NXP_OMAPI_APP_SIGNATURE_3 "NXP_OMAPI_APP_SIGNATURE_3"
+#define NAME_NXP_OMAPI_APP_SIGNATURE_4 "NXP_OMAPI_APP_SIGNATURE_4"
+#define NAME_NXP_OMAPI_APP_SIGNATURE_5 "NXP_OMAPI_APP_SIGNATURE_5"
+#define NAME_NXP_OMAPI_APP_TIMEOUT "NXP_OMAPI_APP_TIMEOUT"
+#define NAME_NXP_RF_OFF_DEBOUNCE_TIMEOUT "NXP_RF_OFF_DEBOUNCE_TIMEOUT"
+/* MODIFIED-END by zhangjie,BUG-10277814*/
 
 class EseConfig {
  public:

@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- *  Copyright 2018 NXP
+ *  Copyright 2018-2020 NXP // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -27,28 +27,92 @@ using android::sp;
 using android::hardware::Return;
 using android::hardware::Void;
 using android::hardware::hidl_vec;
-using vendor::nxp::nxpnfc::V1_0::INxpNfc;
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+using vendor::nxp::nxpnfc::V2_0::INxpNfc;
+using vendor::nxp::nxpnfclegacy::V1_0::INxpNfcLegacy;
+using ::android::hardware::hidl_death_recipient;
+using ::android::wp;
+using ::android::hidl::base::V1_0::IBase;
+
+Mutex NfcAdaptation::sLock;
+Mutex NfcAdaptation::sIoctlLock;
 
 sp<INxpNfc> NfcAdaptation::mHalNxpNfc = nullptr;
-ThreadMutex NfcAdaptation::sIoctlLock;
-NfcAdaptation* NfcAdaptation::mpInstance = NULL;
-ThreadMutex NfcAdaptation::sLock;
+sp<INxpNfcLegacy> NfcAdaptation::mHalNxpNfcLegacy = nullptr;
+NfcAdaptation *NfcAdaptation::mpInstance = nullptr;
 
 int omapi_status;
 extern bool ese_debug_enabled;
+
+class NxpNfcDeathRecipient : public hidl_death_recipient {
+ public:
+  sp<INxpNfc> mHalNxpNfcDeathRsp;
+  NxpNfcDeathRecipient(sp<INxpNfc>& mHalNxpNfc) {
+    mHalNxpNfcDeathRsp = mHalNxpNfc;
+  }
+  virtual void serviceDied(
+      uint64_t /* cookie */,
+      const wp<::android::hidl::base::V1_0::IBase>& /* who */) {
+    ALOGE("NxpNfcDeathRecipient::serviceDied - Nfc HalService died");
+    mHalNxpNfcDeathRsp->unlinkToDeath(this);
+    mHalNxpNfcDeathRsp = NULL;
+    NfcAdaptation::GetInstance().resetNxpNfcHalReference();
+  }
+};
+
+/*******************************************************************************
+**
+** Function:    NfcAdaptation::Initialize()
+**
+** Description: Tries to get reference to Hw service
+**
+** Returns:     none
+**
+*******************************************************************************/
 void NfcAdaptation::Initialize() {
   const char* func = "NfcAdaptation::Initialize";
   ALOGD_IF(ese_debug_enabled, "%s", func);
   if (mHalNxpNfc != nullptr) return;
-  mHalNxpNfc = INxpNfc::tryGetService();
-  LOG_FATAL_IF(mHalNxpNfc == nullptr, "Failed to retrieve the NXP NFC HAL!");
-  if (mHalNxpNfc != nullptr) {
-    ALOGD_IF(ese_debug_enabled, "%s: INxpNfc::getService() returned %p (%s)",
-             func, mHalNxpNfc.get(),
-             (mHalNxpNfc->isRemote() ? "remote" : "local"));
-  }
+  resetNxpNfcHalReference();
   ALOGD_IF(ese_debug_enabled, "%s: exit", func);
 }
+
+/*******************************************************************************
+**
+** Function:    NfcAdaptation::resetNxpNfcHalReference()
+**
+** Description: Resets and gets the new hardware service reference
+**
+** Returns:     none
+**
+*******************************************************************************/
+void NfcAdaptation::resetNxpNfcHalReference() {
+  mHalNxpNfc = nullptr;
+  for (int cnt = 0; ((mHalNxpNfc == nullptr) && (cnt < 3)); cnt++) {
+    mHalNxpNfc = INxpNfc::tryGetService();
+    LOG_FATAL_IF(mHalNxpNfc == nullptr, "Failed to retrieve the NXP NFC HAL!");
+    if (mHalNxpNfc != nullptr) {
+      ALOGD_IF(ese_debug_enabled, "%s: INxpNfc::getService() returned %p (%s)",
+               __func__, mHalNxpNfc.get(),
+               (mHalNxpNfc->isRemote() ? "remote" : "local"));
+      mNxpNfcDeathRecipient = new NxpNfcDeathRecipient(mHalNxpNfc);
+      mHalNxpNfc->linkToDeath(mNxpNfcDeathRecipient, 0);
+    } else {
+      usleep(100 * 1000);
+    }
+  }
+
+  ALOGD_IF(ese_debug_enabled, "%s: INxpNfcLegacy::getService()", __func__);
+  mHalNxpNfcLegacy = INxpNfcLegacy::tryGetService();
+  if(mHalNxpNfcLegacy == nullptr) {
+    ALOGD_IF(ese_debug_enabled,"Failed to retrieve the NXPNFC Legacy HAL!");
+  } else {
+    ALOGD_IF(ese_debug_enabled, "%s: INxpNfcLegacy::getService() returned %p (%s)", __func__, mHalNxpNfcLegacy.get(),
+          (mHalNxpNfcLegacy->isRemote() ? "remote" : "local"));
+  }
+
+}
+
 /*******************************************************************************
 **
 ** Function:    NfcAdaptation::GetInstance()
@@ -59,81 +123,11 @@ void NfcAdaptation::Initialize() {
 **
 *******************************************************************************/
 NfcAdaptation& NfcAdaptation::GetInstance() {
-  AutoThreadMutex a(sLock);
+  AutoMutex guard(sLock);
 
   if (!mpInstance) mpInstance = new NfcAdaptation;
   return *mpInstance;
 }
-/*******************************************************************************
-**
-** Function:    ThreadMutex::ThreadMutex()
-**
-** Description: class constructor
-**
-** Returns:     none
-**
-*******************************************************************************/
-ThreadMutex::ThreadMutex() {
-  pthread_mutexattr_t mutexAttr;
-
-  pthread_mutexattr_init(&mutexAttr);
-  pthread_mutex_init(&mMutex, &mutexAttr);
-  pthread_mutexattr_destroy(&mutexAttr);
-}
-/*******************************************************************************
-**
-** Function:    ThreadMutex::~ThreadMutex()
-**
-** Description: class destructor
-**
-** Returns:     none
-**
-*******************************************************************************/
-ThreadMutex::~ThreadMutex() { pthread_mutex_destroy(&mMutex); }
-
-/*******************************************************************************
-**
-** Function:    AutoThreadMutex::AutoThreadMutex()
-**
-** Description: class constructor, automatically lock the mutex
-**
-** Returns:     none
-**
-*******************************************************************************/
-AutoThreadMutex::AutoThreadMutex(ThreadMutex& m) : mm(m) { mm.lock(); }
-
-/*******************************************************************************
-**
-** Function:    AutoThreadMutex::~AutoThreadMutex()
-**
-** Description: class destructor, automatically unlock the mutex
-**
-** Returns:     none
-**
-*******************************************************************************/
-AutoThreadMutex::~AutoThreadMutex() { mm.unlock(); }
-
-/*******************************************************************************
-**
-** Function:    ThreadMutex::lock()
-**
-** Description: lock kthe mutex
-**
-** Returns:     none
-**
-*******************************************************************************/
-void ThreadMutex::lock() { pthread_mutex_lock(&mMutex); }
-
-/*******************************************************************************
-**
-** Function:    ThreadMutex::unblock()
-**
-** Description: unlock the mutex
-**
-** Returns:     none
-**
-*******************************************************************************/
-void ThreadMutex::unlock() { pthread_mutex_unlock(&mMutex); }
 
 /*******************************************************************************
 **
@@ -144,7 +138,10 @@ void ThreadMutex::unlock() { pthread_mutex_unlock(&mMutex); }
 ** Returns:     none
 **
 *******************************************************************************/
-NfcAdaptation::NfcAdaptation() { mCurrentIoctlData = NULL; }
+NfcAdaptation::NfcAdaptation() {
+  mCurrentIoctlData = NULL;
+  memset(&mNciResp, 0, sizeof(NxpNciExtnResp));
+}
 
 /*******************************************************************************
 **
@@ -156,6 +153,73 @@ NfcAdaptation::NfcAdaptation() { mCurrentIoctlData = NULL; }
 **
 *******************************************************************************/
 NfcAdaptation::~NfcAdaptation() { mpInstance = NULL; }
+
+/*******************************************************************************
+**
+** Function:    NfcAdaptation::resetEse
+**
+** Description:  This function a wrapper function which triggers Ese reset
+**
+**
+**
+** Returns:     -1 or 0.
+**
+*******************************************************************************/
+ESESTATUS NfcAdaptation::resetEse(uint64_t level) {
+  const char* func = "NfcAdaptation::resetEse";
+  ESESTATUS result = ESESTATUS_FAILED;
+  bool ret = 0;
+
+  ALOGD_IF(ese_debug_enabled, "%s : Enter", func);
+
+  if (mHalNxpNfc != nullptr) {
+    ret = mHalNxpNfc->resetEse(level);
+    if(ret){
+      ALOGE("NfcAdaptation::resetEse mHalNxpNfc completed");
+      result = ESESTATUS_SUCCESS;
+    } else {
+      result = ESESTATUS_FEATURE_NOT_SUPPORTED;
+      ALOGE("NfcAdaptation::resetEse mHalNxpNfc feature not supported");
+    }
+  }
+
+  return result;
+}
+
+/*******************************************************************************
+**
+** Function:    NfcAdaptation::setEseUpdateState
+**
+** Description:  This is a wrapper functions notifies upper layer about
+** the jcob download comple
+** tion.
+** Returns:     -1 or 0.
+**
+*******************************************************************************/
+ESESTATUS NfcAdaptation::setEseUpdateState(void* p_data) {
+  const char* func = "NfcAdaptation::setEseUpdateState";
+  ::android::hardware::nfc::V1_0::NfcData data;
+  ESESTATUS result = ESESTATUS_FAILED;
+  bool ret = 0;
+
+  ALOGD_IF(ese_debug_enabled, "%s : Enter", func);
+
+  ese_nxp_IoctlInOutData_t* pInpOutData = (ese_nxp_IoctlInOutData_t*)p_data;
+  data.setToExternal((uint8_t*)pInpOutData, sizeof(ese_nxp_IoctlInOutData_t));
+
+  if (mHalNxpNfc != nullptr) {
+    ret = mHalNxpNfc->setEseUpdateState((::vendor::nxp::nxpnfc::V2_0::NxpNfcHalEseState)pInpOutData->inp.data.nxpCmd.p_cmd[0]);
+    if(ret){
+      ALOGE("NfcAdaptation::setEseUpdateState completed");
+      result = ESESTATUS_SUCCESS;
+    } else {
+      ALOGE("NfcAdaptation::setEseUpdateState failed");
+    }
+  }
+
+  return result;
+}
+/* MODIFIED-END by zhangjie,BUG-10277814*/
 
 /*******************************************************************************
 **
@@ -204,15 +268,19 @@ ESESTATUS NfcAdaptation::HalIoctl(long arg, void* p_data) {
   const char* func = "NfcAdaptation::HalIoctl";
   ::android::hardware::nfc::V1_0::NfcData data;
   ESESTATUS result = ESESTATUS_FAILED;
-  AutoThreadMutex a(sIoctlLock);
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  AutoMutex guard(sIoctlLock);
   ese_nxp_IoctlInOutData_t* pInpOutData = (ese_nxp_IoctlInOutData_t*)p_data;
   ALOGD_IF(ese_debug_enabled, "%s arg=%ld", func, arg);
   pInpOutData->inp.context = &NfcAdaptation::GetInstance();
   NfcAdaptation::GetInstance().mCurrentIoctlData = pInpOutData;
   data.setToExternal((uint8_t*)pInpOutData, sizeof(ese_nxp_IoctlInOutData_t));
+#if 0
   if (mHalNxpNfc != nullptr) {
     mHalNxpNfc->ioctl(arg, data, IoctlCallback);
   }
+#endif
+/* MODIFIED-END by zhangjie,BUG-10277814*/
   ALOGD_IF(ese_debug_enabled, "%s Ioctl Completed for Type=%lu", func,
            (unsigned long)pInpOutData->out.ioctlType);
   result = (ESESTATUS)(pInpOutData->out.result);
@@ -221,29 +289,74 @@ ESESTATUS NfcAdaptation::HalIoctl(long arg, void* p_data) {
 
 /*******************************************************************************
 **
-** Function:    ThreadCondVar::ThreadCondVar()
+// MODIFIED-BEGIN by zhangjie, 2020-12-14, BUG-10277814
+** Function:    NfcAdaptation::notifyHciEvtProcessComplete
 **
-** Description: class constructor
+** Description: Calls the legacy interface api to call the
+**              phNxpNciHal_notifyHciEvtProcessComplete()
 **
-** Returns:     none
+** Returns:     ESESTATUS
 **
 *******************************************************************************/
-ThreadCondVar::ThreadCondVar() {
-  pthread_condattr_t CondAttr;
+ESESTATUS NfcAdaptation::notifyHciEvtProcessComplete() {
+  const char* func = "NfcAdaptation::notifyHciEvtProcessComplete";
 
-  pthread_condattr_init(&CondAttr);
-  pthread_cond_init(&mCondVar, &CondAttr);
-
-  pthread_condattr_destroy(&CondAttr);
+  ALOGD_IF(ese_debug_enabled, "%s Entry", func);
+  int32_t result = ESESTATUS_FAILED;
+  if (mHalNxpNfcLegacy != nullptr) {
+    result = mHalNxpNfcLegacy->hciInitUpdateStateComplete();
+  }
+  ALOGD_IF(ese_debug_enabled, "%s Exit", func);
+  return (ESESTATUS)result;
 }
 
+
 /*******************************************************************************
+ ** Function         HalNciTransceive_cb
+ **
+ ** Description      This is a callback for HalNciTransceive. It shall be called
+ **                  from HAL to return the value of requested property.
+ **
+ ** Parameters       NxpNciExtnResp
+ **
+ ** Return           void
+ *********************************************************************/
+static void HalNciTransceive_cb(const NxpNciExtnResp& out) {
+    const char* func = "HalNciTransceive_cb";
+    ALOGD_IF(ese_debug_enabled, "%s", func);
+    memset(&(NfcAdaptation::GetInstance().mNciResp),0,sizeof(NxpNciExtnResp));
+    memcpy(&(NfcAdaptation::GetInstance().mNciResp),&out,sizeof(NxpNciExtnResp));
+    ALOGD_IF(ese_debug_enabled, "%s Ioctl Type value[0]:0x%x and value[3] 0x%x",
+           func, out.p_rsp[0], out.p_rsp[3]);
+    omapi_status = out.p_rsp[3];
+  return;
+}
+
+/***************************************************************************
 **
-** Function:    ThreadCondVar::~ThreadCondVar()
+** Function         NfcAdaptation::HalNciTransceive
 **
-** Description: class destructor
+** Description      This function does tarnsceive of nci command
 **
-** Returns:     none
+** Returns          NfcStatus.
 **
-*******************************************************************************/
-ThreadCondVar::~ThreadCondVar() { pthread_cond_destroy(&mCondVar); }
+***************************************************************************/
+uint32_t NfcAdaptation::HalNciTransceive(phNxpNci_Extn_Cmd_t* NciCmd,phNxpNci_Extn_Resp_t* NciResp) {
+  const char* func = "NfcAdaptation::HalNciTransceive";
+  NxpNciExtnCmd inNciCmd;
+  uint32_t status = 0;
+
+  ALOGD_IF(ese_debug_enabled,"%s : Enter", func);
+  memset(&inNciCmd,0,sizeof(NxpNciExtnCmd));
+  memcpy(&inNciCmd,NciCmd,sizeof(NxpNciExtnCmd));
+
+  if (mHalNxpNfcLegacy != nullptr) {
+     mHalNxpNfcLegacy->nciTransceive(inNciCmd,HalNciTransceive_cb);
+     status = (NfcAdaptation::GetInstance().mNciResp).status;
+     memcpy(NciResp , &(NfcAdaptation::GetInstance().mNciResp) , sizeof(phNxpNci_Extn_Resp_t));
+  }
+
+  ALOGD_IF(ese_debug_enabled,"%s : Exit", func);
+  return status;
+}
+/* MODIFIED-END by zhangjie,BUG-10277814*/

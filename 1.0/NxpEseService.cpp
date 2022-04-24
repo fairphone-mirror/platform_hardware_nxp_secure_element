@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- *  Copyright 2018 NXP
+ *  Copyright 2018-2019 NXP // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -20,9 +20,16 @@
 #include <hidl/LegacySupport.h>
 #include <log/log.h>
 #include <vendor/nxp/nxpese/1.0/INxpEse.h>
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+#include <vendor/nxp/eventprocessor/1.0/INxpEseEvtProcessor.h>
 
 #include "NxpEse.h"
+#include "NxpEseEvtProcessor.h"
 #include "SecureElement.h"
+#include "StateMachine.h"
+#include "ese_config.h"
+#include "SpiEseUpdater.h"
+/* MODIFIED-END by zhangjie,BUG-10277814*/
 
 // Generated HIDL files
 using android::hardware::secure_element::V1_0::ISecureElement;
@@ -34,18 +41,50 @@ using android::sp;
 using android::status_t;
 using vendor::nxp::nxpese::V1_0::INxpEse;
 using vendor::nxp::nxpese::V1_0::implementation::NxpEse;
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+using vendor::nxp::eventprocessor::V1_0::INxpEseEvtProcessor;
+using vendor::nxp::eventprocessor::V1_0::implementation::NxpEseEvtProcessor;
+
+class EseUpdateCompletedCallback
+    : public SpiEseUpdater::IEseUpdateCompletedCallback {
+public:
+  void updateEseUpdateState(ESE_UPDATE_STATE evt, void *context) {
+    (void)evt;
+    ALOGD("%s: enter", __func__);
+    if (evt == ESE_UPDATE_COMPLETED) {
+      SecureElement::reInitSeService(
+          reinterpret_cast<sp<ISecureElement> &>(context));
+    }
+    return;
+  }
+  ~EseUpdateCompletedCallback(){};
+};
+
+std::shared_ptr<SpiEseUpdater::IEseUpdateCompletedCallback>
+    gpEseUpdateCompletedCallback = nullptr;
 
 int main() {
-  ALOGD("Secure Element HAL Service 1.0 is starting.");
+  ALOGD("Initializing State Machine...");
+  StateMachine::GetInstance().ProcessExtEvent(EVT_SPI_HW_SERVICE_START);
+
+  ALOGD("Registering SecureElement HALIMPL Service v1.0...");
   sp<ISecureElement> se_service = new SecureElement();
-  configureRpcThreadpool(1, true /*callerWillJoin*/);
-  status_t status = se_service->registerAsService("eSE1");
+  configureRpcThreadpool(2, true /*callerWillJoin*/);
+  spiEseUpdater.checkIfEseClientUpdateReqd();
+
+  std::string spiTermName;
+  spiTermName = EseConfig::getString(NAME_NXP_SPI_TERMINAL_NAME, "eSE1");
+  ALOGD("Registering SPI interface as %s", spiTermName.c_str());
+  status_t status = se_service->registerAsService(spiTermName.c_str());
   if (status != OK) {
     LOG_ALWAYS_FATAL(
         "Could not register service for Secure Element HAL Iface (%d).",
         status);
     return -1;
   }
+
+  ALOGD("Registering SecureElement HALIOCTL Service v1.0...");
+  /* MODIFIED-END by zhangjie,BUG-10277814*/
   sp<INxpEse> nxp_se_service = new NxpEse();
   status = nxp_se_service->registerAsService();
   if (status != OK) {
@@ -54,7 +93,23 @@ int main() {
         status);
     return -1;
   }
-  ALOGD("Secure Element Service is ready");
+
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  ALOGD("Registering SecureElement Event Handler Service v1.0...");
+  sp<INxpEseEvtProcessor> nxp_se_evt_handler_service = new NxpEseEvtProcessor();
+  status = nxp_se_evt_handler_service->registerAsService();
+  if (status != OK) {
+    LOG_ALWAYS_FATAL(
+        "Could not register service for SecureElement Event Handler Extn Iface (%d).",
+        status);
+    return -1;
+  }
+
+  ALOGD("Secure Element HAL Service is ready");
+  gpEseUpdateCompletedCallback = std::make_shared<EseUpdateCompletedCallback>();
+  spiEseUpdater.doEseUpdateIfReqd(gpEseUpdateCompletedCallback,
+                                  static_cast<void *>(se_service.get()));
+                                  /* MODIFIED-END by zhangjie,BUG-10277814*/
   joinRpcThreadpool();
   return 1;
 }

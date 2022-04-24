@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- *  Copyright 2018 NXP
+ *  Copyright 2018-2019 NXP // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -16,7 +16,7 @@
  *
  ******************************************************************************/
 #define LOG_TAG "LSClient"
-
+#include "LsClient.h" // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
 #include <cutils/properties.h>
 #include <dirent.h>
 #include <errno.h>
@@ -24,11 +24,7 @@
 #include <openssl/evp.h>
 #include <pthread.h>
 #include <stdlib.h>
-#include <iomanip>
-#include <sstream>
 #include <string>
-
-#include "LsClient.h"
 #include "LsLib.h"
 
 uint8_t datahex(char c);
@@ -46,78 +42,11 @@ const uint8_t LS_MAX_COUNT = 10;
 const uint8_t LS_DOWNLOAD_SUCCESS = 0x00;
 const uint8_t LS_DOWNLOAD_FAILED = 0x01;
 
-class LSInfo {
- public:
-  uint8_t m_status;
-  uint8_t m_version;
-  uint8_t m_mode;
-  uint8_t m_slot1_status;
-  uint8_t m_slot1_hash;
-  uint8_t m_slot2_status;
-  uint8_t m_slot2_hash;
-};
-
 static LSC_onCompletedCallback mCallback = nullptr;
 static void* mCallbackParams = NULL;
-
 void* performLSDownload_thread(void* data);
 static void getLSScriptSourcePrefix(std::string& prefix);
-static int compareLSHash(uint8_t* hash, uint8_t length);
-static std::string printLSStatus(int status);
-static std::string dumpLsInfo(LSInfo* info);
-
-static int compareLSHash(uint8_t* hash, uint8_t length) {
-  uint8_t ls253UpdaterScriptHash[HASH_DATA_LENGTH - 1] = {
-      0x65, 0x80, 0xFB, 0xA0, 0xCA, 0x59, 0xAE, 0x6C, 0x71, 0x6B,
-      0x15, 0xB1, 0xBD, 0xB1, 0x2C, 0x04, 0x29, 0x14, 0x8A, 0x8F};
-  uint8_t ls253AppletScriptHash[HASH_DATA_LENGTH - 1] = {
-      0x71, 0x7B, 0x8D, 0x0C, 0xEA, 0xE7, 0xEC, 0xC1, 0xCF, 0x47,
-      0x33, 0x10, 0xFE, 0x8E, 0x52, 0x5D, 0xB1, 0x43, 0x9B, 0xDE};
-  uint8_t lsFactoryScript1Hash[HASH_DATA_LENGTH - 1] = {
-      0x4A, 0xD0, 0x37, 0xD0, 0x44, 0x5B, 0x78, 0x55, 0x17, 0x5E,
-      0xFD, 0x87, 0x9C, 0xF1, 0x74, 0xBA, 0x77, 0xAD, 0x03, 0x62};
-  uint8_t lsFactoryScript2Hash[HASH_DATA_LENGTH - 1] = {
-      0xA9, 0xDB, 0x03, 0x53, 0xC2, 0xD7, 0xF8, 0xFC, 0x84, 0x37,
-      0xAF, 0xB9, 0x53, 0x06, 0x27, 0x9D, 0xE9, 0x68, 0x45, 0xEF};
-  uint8_t lsFactoryScript3Hash[HASH_DATA_LENGTH - 1] = {
-      0xA9, 0xAE, 0x5E, 0x66, 0x92, 0x8F, 0x70, 0xBD, 0x0A, 0xC7,
-      0x20, 0x8A, 0x6A, 0xBB, 0x63, 0xB3, 0xCA, 0x05, 0x58, 0xC1};
-  uint8_t lsFactoryScript4Hash[HASH_DATA_LENGTH - 1] = {
-      0x64, 0x73, 0x56, 0xAE, 0x58, 0x27, 0x6C, 0x07, 0x4B, 0xBA,
-      0x64, 0x7E, 0x6E, 0xC1, 0x97, 0xC8, 0x57, 0x17, 0x6E, 0x2D};
-  uint8_t* hashList[6] = {lsFactoryScript1Hash,   lsFactoryScript2Hash,
-                          lsFactoryScript3Hash,   lsFactoryScript4Hash,
-                          ls253UpdaterScriptHash, ls253AppletScriptHash};
-
-  if (length != HASH_DATA_LENGTH - 1) {
-    return 0xFF;
-  }
-  for (int i = 0; i < 6; i++) {
-    if (0 == memcmp(hash, hashList[i], length)) {
-      return i + 1;
-    }
-  }
-  return 0xFF;
-}
-
-static std::string dumpLsInfo(LSInfo* info) {
-  std::stringstream buff;
-  buff << std::setw(2) << std::setfill('0') << std::hex
-       << (int)(info->m_status);
-  buff << std::setw(2) << std::setfill('0') << std::hex
-       << (int)(info->m_version);
-  buff << std::setw(2) << std::setfill('0') << std::hex
-       << (int)(info->m_mode);
-  buff << std::setw(2) << std::setfill('0') << std::hex
-       << (int)(info->m_slot1_status);
-  buff << std::setw(2) << std::setfill('0') << std::hex
-       << (int)(info->m_slot1_hash);
-  buff << std::setw(2) << std::setfill('0') << std::hex
-       << (int)(info->m_slot2_status);
-  buff << std::setw(2) << std::setfill('0') << std::hex
-       << (int)(info->m_slot2_hash);
-  return buff.str();
-}
+static void deInitAndCloseEseHal(); // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
 
 void getLSScriptSourcePrefix(std::string& prefix) {
   char source_path[PROPERTY_VALUE_MAX] = {0};
@@ -195,98 +124,6 @@ LSCSTATUS LSC_doDownload(LSC_onCompletedCallback callback, void* args) {
 
 /*******************************************************************************
 **
-** Function:        printLSStatus
-**
-** Description:     print LS applet state and Slot 1 & 2 data
-**
-** Returns:         LS status log
-**
-*******************************************************************************/
-std::string printLSStatus(int lsStatus) {
-  ALOGD_IF(ese_debug_enabled, "%s enter  ", __func__);
-
-  uint8_t slotHashBuffer[HASH_DATA_LENGTH] = {0};
-  uint16_t length = 0;
-  uint16_t lsVersion = 0;
-  uint8_t lsMode = 0;
-  std::stringstream outStream;
-  std::stringstream outHash;
-
-  LSInfo lsInfo;
-  memset(&lsInfo, 0xFF, sizeof(LSInfo));
-  lsInfo.m_status = lsStatus;
-
-  outStream << "\nCurrent LS info:";
-  /*Read LS applet mode*/
-  LSCSTATUS status = LSC_ReadLscInfo(&lsMode, &lsVersion);
-  if (status != LSCSTATUS_SUCCESS) {
-    outStream << dumpLsInfo(&lsInfo);
-    outStream << "\nFailed to access LS applet!\n";
-    return outStream.str();
-  }
-
-  ALOGI_IF(ese_debug_enabled, "LS applet version is %d.%d", (lsVersion >> 8),
-           (lsVersion & 0xFF));
-  if (lsMode == 2) {
-    ALOGI_IF(ese_debug_enabled, "LS is in UPDATE mode!");
-  }
-  lsInfo.m_version = lsVersion & 0xFF;
-  lsInfo.m_mode = lsMode;
-
-  /*Read the hash from slot 1*/
-  status = LSC_ReadLsHash(slotHashBuffer, &length, 1);
-  if (status != LSCSTATUS_SUCCESS) {
-    ALOGI_IF(ese_debug_enabled, "Failed to read Hash value from slot 1.");
-    outStream << dumpLsInfo(&lsInfo);
-    return outStream.str();
-  }
-  if (slotHashBuffer[HASH_DATA_LENGTH - 1] == LS_DOWNLOAD_SUCCESS) {
-    ALOGI_IF(ese_debug_enabled, "LS Slot 1 passed.");
-    lsInfo.m_slot1_status = LS_DOWNLOAD_SUCCESS;
-  } else {
-    ALOGI_IF(ese_debug_enabled, "LS Slot 1 failed.");
-    lsInfo.m_slot1_status = LS_DOWNLOAD_FAILED;
-  }
-  lsInfo.m_slot1_hash = compareLSHash(slotHashBuffer, HASH_DATA_LENGTH - 1);
-  if (lsInfo.m_slot1_hash == 0xFF) {
-    outHash << "\n slot 1 hash:\n";
-    for (int i = 0; i < HASH_DATA_LENGTH - 1; i++) {
-      outHash << std::setw(2) << std::setfill('0') << std::hex
-              << (int)slotHashBuffer[i];
-    }
-  }
-
-  /*Read the hash from slot 2*/
-  status = LSC_ReadLsHash(slotHashBuffer, &length, 2);
-  if (status != LSCSTATUS_SUCCESS) {
-    ALOGI_IF(ese_debug_enabled, "Failed to read Hash value from slot 1.");
-    outStream << dumpLsInfo(&lsInfo);
-    return outStream.str();
-  }
-  if (slotHashBuffer[HASH_DATA_LENGTH - 1] == LS_DOWNLOAD_SUCCESS) {
-    ALOGI_IF(ese_debug_enabled, "LS Slot 2 passed.");
-    lsInfo.m_slot2_status = LS_DOWNLOAD_SUCCESS;
-  } else {
-    ALOGI_IF(ese_debug_enabled, "LS Slot 2 failed.");
-    lsInfo.m_slot2_status = LS_DOWNLOAD_FAILED;
-  }
-  lsInfo.m_slot2_hash = compareLSHash(slotHashBuffer, HASH_DATA_LENGTH - 1);
-  if (lsInfo.m_slot2_hash == 0xFF) {
-    outHash << "\n slot 2 hash:\n";
-    for (int i = 0; i < HASH_DATA_LENGTH - 1; i++) {
-      outHash << std::setw(2) << std::setfill('0') << std::hex
-              << (int)slotHashBuffer[i];
-    }
-  }
-
-  outStream << dumpLsInfo(&lsInfo) << outHash.str();
-
-  ALOGD_IF(ese_debug_enabled, "%s exit\n", __func__);
-  return outStream.str();
-}
-
-/*******************************************************************************
-**
 ** Function:        performLSDownload_thread
 **
 ** Description:     Perform LS during hal init
@@ -323,13 +160,27 @@ void* performLSDownload_thread(__attribute__((unused)) void* data) {
     sourcePath += ls_script_source_suffix;
     FILE* fIn = fopen(sourcePath.c_str(), "rb");
     if (fIn == NULL) {
-      ALOGE("%s Cannot open LS script file %s, Error: %s\n", __func__,
-            sourcePath.c_str(), strerror(errno));
+      /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+      ALOGE("%s Cannot open LS script file %s\n", __func__, sourcePath.c_str());
+      ALOGE("%s Error : %s", __func__, strerror(errno));
       break;
     }
     ALOGD_IF(ese_debug_enabled, "%s File opened %s\n", __func__,
              sourcePath.c_str());
 
+    outPath.assign(ls_script_output_prefix);
+    outPath += ('0' + index);
+    outPath += ls_script_output_suffix;
+
+    FILE* fOut = fopen(outPath.c_str(), "wb+");
+    if (fOut == NULL) {
+      ALOGE("%s Failed to open file %s\n", __func__, outPath.c_str());
+      fclose(fIn);
+      status = LSCSTATUS_FAILED;
+      break;
+    }
+    fclose(fOut);
+    /* MODIFIED-END by zhangjie,BUG-10277814*/
     /*Read the script content to a local buffer*/
     fseek(fIn, 0, SEEK_END);
     long lsBufSize = ftell(fIn);
@@ -377,18 +228,6 @@ void* performLSDownload_thread(__attribute__((unused)) void* data) {
       continue;
     }
 
-    /*Create output file to write response data*/
-    outPath.assign(ls_script_output_prefix);
-    outPath += ('0' + index);
-    outPath += ls_script_output_suffix;
-
-    FILE* fOut = fopen(outPath.c_str(), "wb+");
-    if (fOut == NULL) {
-      ALOGE("%s Failed to open file %s\n", __func__, outPath.c_str());
-      break;
-    }
-    fclose(fOut);
-
     /*Uptdates current script*/
     status = LSC_Start(sourcePath.c_str(), outPath.c_str(), (uint8_t*)hash,
                        (uint16_t)sizeof(hash), resSW);
@@ -403,18 +242,11 @@ void* performLSDownload_thread(__attribute__((unused)) void* data) {
       if (lsHashStatus != LSCSTATUS_SUCCESS) {
         ALOGD_IF(ese_debug_enabled, "%s LSC_UpdateLsHash Failed\n", __func__);
       }
-      ESESTATUS estatus = phNxpEse_deInit();
-      if (estatus == ESESTATUS_SUCCESS) {
-        estatus = phNxpEse_close();
-        if (estatus == ESESTATUS_SUCCESS) {
-          ALOGD_IF(ese_debug_enabled, "%s: Ese_close success\n", __func__);
-        }
-      } else {
-        ALOGE("%s: Ese_deInit failed", __func__);
-      }
-
-      if (mCallback != nullptr) {
-        (mCallback)(false, printLSStatus(LS_DOWNLOAD_FAILED), mCallbackParams);
+      /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+      deInitAndCloseEseHal();
+	  if (mCallback != nullptr) {
+        (mCallback)(false, "LS task failed with script", mCallbackParams);
+        /* MODIFIED-END by zhangjie,BUG-10277814*/
         break;
       }
     } else {
@@ -432,14 +264,31 @@ void* performLSDownload_thread(__attribute__((unused)) void* data) {
   phNxpEse_free(lsHashInfo.readBuffHash);
 
   if (status == LSCSTATUS_SUCCESS) {
+    /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+    deInitAndCloseEseHal();
     if (mCallback != nullptr) {
-      (mCallback)(true, printLSStatus(LS_DOWNLOAD_SUCCESS), mCallbackParams);
+      (mCallback)(true, "LS task done successfully", mCallbackParams);
+      /* MODIFIED-END by zhangjie,BUG-10277814*/
     }
   }
   pthread_exit(NULL);
   ALOGD_IF(ese_debug_enabled, "%s pthread_exit\n", __func__);
   return NULL;
 }
+
+/* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+void deInitAndCloseEseHal() {
+  ESESTATUS estatus = phNxpEse_deInit();
+  if (estatus == ESESTATUS_SUCCESS) {
+    estatus = phNxpEse_close();
+    if (estatus == ESESTATUS_SUCCESS) {
+      ALOGD_IF(ese_debug_enabled, "%s: Ese_close success\n", __func__);
+    }
+  } else {
+    ALOGE("%s: Ese_deInit failed", __func__);
+  }
+}
+/* MODIFIED-END by zhangjie,BUG-10277814*/
 
 /*******************************************************************************
 **
@@ -457,9 +306,13 @@ unsigned char* getHASH(uint8_t* buffer, size_t buffSize) {
   if (NULL != md) {
     EVP_MD_CTX mdctx;
     EVP_MD_CTX_init(&mdctx);
-    EVP_DigestInit_ex(&mdctx, md, NULL);
+    /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+    if (EVP_DigestInit_ex(&mdctx, md, NULL) != 1)
+      ALOGD_IF(ese_debug_enabled, "EVP_DigestInit_ex Returns fail\n");
     EVP_DigestUpdate(&mdctx, buffer, buffSize);
-    EVP_DigestFinal_ex(&mdctx, outHash, &md_len);
+    if (EVP_DigestFinal_ex(&mdctx, outHash, &md_len) != 1)
+      ALOGD_IF(ese_debug_enabled, "EVP_DigestFinal_ex Returns fail\n");
+      /* MODIFIED-END by zhangjie,BUG-10277814*/
     EVP_MD_CTX_cleanup(&mdctx);
   }
   return outHash;

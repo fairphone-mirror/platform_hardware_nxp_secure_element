@@ -1,6 +1,6 @@
 /******************************************************************************
  *
- *  Copyright 2018 NXP
+ *  Copyright 2018-2019 NXP // MODIFIED by zhangjie, 2020-12-14,BUG-10277814
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -64,9 +64,12 @@ struct SecureElement : public ISecureElement, public hidl_death_recipient {
   closeChannel(uint8_t channelNumber) override;
   void serviceDied(uint64_t /*cookie*/, const wp<IBase>& /*who*/) override;
   void onStateChange(bool result, std::string reason);
+  /* MODIFIED-BEGIN by zhangjie, 2020-12-14,BUG-10277814*/
+  static void reInitSeService(const sp<ISecureElement> &seContxt);
 
- private:
-  uint8_t mOpenedchannelCount = 0;
+private:
+  uint8_t mOpenedchannelCount;
+  /* MODIFIED-END by zhangjie,BUG-10277814*/
   bool mOpenedChannels[MAX_LOGICAL_CHANNELS];
   static sp<V1_0::ISecureElementHalCallback> mCallbackV1_0;
   Return<::android::hardware::secure_element::V1_0::SecureElementStatus>
